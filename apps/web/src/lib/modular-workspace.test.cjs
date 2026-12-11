@@ -6,7 +6,7 @@ const { test } = require("node:test");
 const ts = require("typescript");
 
 function setup() {
-  const state = { slots: [], cursor: 0, requests: [], confirm: false };
+  const state = { slots: [], cursor: 0, requests: [], createdAccounts: [], confirm: false };
   const profile = {
     id: "profile-1", name: "Home", shippingName: "Sample User", shippingPhone: "5550100123",
     shippingAddr: "123 Example St", shippingCity: "Boston", shippingState: "MA", shippingZip: "02108",
@@ -45,6 +45,7 @@ function setup() {
     "@/lib/card-brand": { CARD_BRAND_OPTIONS: ["Visa", "Mastercard"] },
     "@/lib/email-providers": { EMAIL_PROVIDER_HOSTS: { Gmail: "imap.gmail.com" }, imapHostForProvider: () => "imap.gmail.com" },
     "@/lib/dashboard": { fetchJson: async () => ({}) },
+    "@/components/amazon-login-fields": { AmazonLoginFields: () => null },
   };
   const source = fs.readFileSync(path.resolve(__dirname, "../app/dashboard/accounts/modular-workspace.tsx"), "utf8");
   const compiled = ts.transpileModule(source, { compilerOptions: {
@@ -58,7 +59,22 @@ function setup() {
     FormData: class { constructor(form) { this.values = form.values; } get(name) { return this.values[name] ?? null; } },
     requestAnimationFrame: (callback) => callback(),
     fetch: async (url, options) => {
-      state.requests.push({ url, method: options.method, body: JSON.parse(options.body) });
+      const body = JSON.parse(options.body);
+      state.requests.push({ url, method: options.method, body });
+      if (url === "/api/aco-accounts" && options.method === "POST") {
+        const created = {
+          ...account,
+          id: `created-account-${state.createdAccounts.length + 1}`,
+          accountNumber: state.createdAccounts.length + 2,
+          botProfileName: `sample - ACO #${state.createdAccounts.length + 2}`,
+          label: body.label,
+          retailer: body.retailer,
+          loginEmail: body.loginEmail,
+          retailerLogins: body.retailerLogins.map((login, index) => ({ ...login, id: `created-login-${index + 1}` })),
+        };
+        state.createdAccounts.push(created);
+        return { ok: true, json: async () => ({ data: created }) };
+      }
       return { ok: true, json: async () => ({ data: { id: account.id } }) };
     },
   });
@@ -102,6 +118,47 @@ test("workspace tabs and scoped search/filter controls expose matching records",
     assert.ok(harness.find((node) => node.type === "table" && node.props["data-section"] === section));
     assert.equal(harness.find((node) => node.type === "input" && node.props.type === "search").props.value, "");
   }
+});
+
+test("Target raffle checkbox defaults off, loads saved opt-in, submits it, and is hidden for other retailers", async () => {
+  const harness = setup();
+  harness.account.retailerLogins.push({ id: "costco-login", retailer: "Costco", loginEmail: "costco@example.com", enabled: true });
+  harness.render();
+  harness.open();
+  const containsRaffleCheckbox = (node) => {
+    if (Array.isArray(node)) return node.some(containsRaffleCheckbox);
+    if (!node?.props) return false;
+    return node.props.name === "targetRaffleEnabled" || containsRaffleCheckbox(node.props.children);
+  };
+  for (const panel of harness.all((node) => node.props["data-editor-panel"])) {
+    assert.equal(containsRaffleCheckbox(panel), panel.props["data-editor-panel"] === "links");
+  }
+  const retailerSections = harness.all((node) => node.props.className === "overrideGrid");
+  assert.equal(retailerSections.length, 2);
+  for (const section of retailerSections) {
+    assert.equal(containsRaffleCheckbox(section), section.key === "target");
+  }
+  assert.equal(harness.all((node) => node.props.name === "targetRaffleEnabled").length, 1);
+  harness.tab("editor-tab-links");
+  assert.equal(harness.find((node) => node.props["data-editor-panel"] === "links").props.hidden, false);
+  assert.equal(harness.find((node) => node.props.name === "targetRaffleEnabled").props.defaultChecked, false);
+  await harness.find((node) => node.type === "form").props.onSubmit({
+    preventDefault() {}, currentTarget: { checkValidity: () => true, values: { label: "Raffle", targetRaffleEnabled: "on" } },
+  });
+  await new Promise(setImmediate);
+  assert.equal(harness.state.requests[0].body.targetRaffleEnabled, true);
+
+  const saved = setup();
+  saved.account.targetRaffleEnabled = true;
+  saved.render();
+  saved.open();
+  assert.equal(saved.find((node) => node.props.name === "targetRaffleEnabled").props.defaultChecked, true);
+
+  const other = setup();
+  other.account.retailerLogins[0].retailer = "Costco";
+  other.render();
+  other.open();
+  assert.equal(other.all((node) => node.props.name === "targetRaffleEnabled").length, 0);
 });
 
 test("editor panels remain mounted and account saves retain the existing credential and linking API contracts", async () => {
@@ -175,6 +232,41 @@ test("invalid hidden fields switch to their editor tab without sending API reque
   assert.equal(harness.state.requests.length, 0);
 });
 
+test("Amazon editor retains saved metadata, submits new secrets, and needs no IMAP", async () => {
+  const harness = setup();
+  Object.assign(harness.account, {
+    retailer: "Amazon", email: null, imapHost: null, imapConfigId: null,
+    retailerLogins: [{
+      id: "amazon-login", retailer: "Amazon", loginEmail: "amazon@example.test", enabled: true,
+      region: "USA", accountType: "business", loginPasswordSet: true, authenticatorKeySet: true, cvvSet: true,
+    }],
+  });
+  harness.render();
+  assert.equal(harness.all((node) => [node.props.children].flat().some(
+    (child) => typeof child === "string" && child.includes("Link an IMAP inbox"),
+  )).length, 0);
+  harness.open();
+  harness.tab("editor-tab-logins");
+  const amazonFields = harness.find((node) => node.type.name === "AmazonLoginFields");
+  assert.equal(amazonFields.props.login.region, "USA");
+  assert.equal(amazonFields.props.login.accountType, "business");
+  assert.equal(amazonFields.props.login.authenticatorKeySet, true);
+  assert.equal(harness.find((node) => node.type === "input" && node.props.autoComplete === "new-password").props.required, false);
+  amazonFields.props.onChange({ region: "Canada", authenticatorKey: "NEW TEST KEY", cvv: "007" });
+  harness.render();
+  await harness.find((node) => node.type === "form").props.onSubmit({
+    preventDefault() {}, currentTarget: { checkValidity: () => true, values: { label: "Amazon" } },
+  });
+  await new Promise(setImmediate);
+  const saved = harness.state.requests[0].body.retailerLogins[0];
+  assert.equal(saved.id, "amazon-login");
+  assert.equal(saved.region, "Canada");
+  assert.equal(saved.accountType, "business");
+  assert.equal(saved.authenticatorKey, "NEW TEST KEY");
+  assert.equal(saved.cvv, "007");
+  assert.equal("loginPassword" in saved, false);
+});
+
 test("password visibility is opt-in and dirty editors require confirmation before discarding", () => {
   const harness = setup();
   harness.open();
@@ -200,4 +292,60 @@ test("retailer cards outside the library keep their existing-card option", () =>
   const option = select.props.children[0];
   assert.match(option.props.children, /Keep current/);
   assert.equal(option.props.value, "");
+});
+
+test("account CSV import creates one auto-numbered account per unmatched reference and still updates matching numeric accounts", async () => {
+  const harness = setup();
+  const header = "accountNumber,retailer,loginEmail,loginPassword,enabled,profileName,defaultCardName,retailerCardName,imapEmail,region,authenticatorKey,accountType,cvv";
+  const csv = [
+    header,
+    "Target #100,Target,target-new@example.com,password-one,true,Home,Visa 4242,,sample@example.com,,,,",
+    "Target #100,Costco,costco-new@example.com,password-two,true,Home,Visa 4242,,sample@example.com,,,,",
+    "1,GameStop,gamestop-existing@example.com,password-three,true,Home,Visa 4242,,sample@example.com,,,,",
+  ].join("\n");
+  const fileInput = harness.find((node) => node.type === "input" && node.props.type === "file");
+  fileInput.props.onChange({ target: { files: [{ name: "accounts.csv", text: async () => csv }] } });
+  await new Promise(setImmediate);
+  harness.render();
+  harness.find((node) => node.type === "button" && [node.props.children].flat().some((child) => typeof child === "string" && child.includes("Import rows")))
+    .props.onClick();
+  await new Promise(setImmediate);
+  harness.render();
+
+  assert.equal(harness.state.createdAccounts.length, 1);
+  const createRequest = harness.state.requests.find((request) => request.url === "/api/aco-accounts" && request.method === "POST");
+  assert.ok(createRequest);
+  assert.equal(createRequest.body.label, "Target #100");
+  assert.equal(createRequest.body.retailer, "Target");
+  assert.equal(createRequest.body.retailerLogins.length, 2);
+  assert.equal("accountNumber" in createRequest.body, false);
+  assert.deepEqual(harness.state.createdAccounts[0].retailerLogins.map((login) => login.retailer), ["Target", "Costco"]);
+  assert.ok(harness.state.requests.some((request) => request.url === "/api/aco-accounts/created-account-1/links" &&
+    request.body.profileId === "profile-1" && request.body.cardId === "card-1" && request.body.imapConfigId === "inbox-1"));
+  assert.ok(harness.state.requests.some((request) => request.url === "/api/aco-accounts/account-1" && request.method === "PATCH"));
+  assert.ok(harness.find((node) => node.props.role === "status").props.children.includes("created 1 account"));
+});
+
+test("account CSV import creates unmatched accounts and warns when library links are unresolved", async () => {
+  const harness = setup();
+  const csv = [
+    "accountNumber,retailer,loginEmail,loginPassword,enabled,profileName,defaultCardName,retailerCardName,imapEmail,region,authenticatorKey,accountType,cvv",
+    "Target #100,Target,target-new@example.com,password,true,Missing profile,Missing card,,missing@example.com,,,,",
+  ].join("\n");
+  harness.find((node) => node.type === "input" && node.props.type === "file").props.onChange({
+    target: { files: [{ name: "accounts.csv", text: async () => csv }] },
+  });
+  await new Promise(setImmediate);
+  harness.render();
+  harness.find((node) => node.type === "button" && [node.props.children].flat().some((child) => typeof child === "string" && child.includes("Import rows")))
+    .props.onClick();
+  await new Promise(setImmediate);
+  harness.render();
+
+  assert.equal(harness.state.createdAccounts.length, 1);
+  assert.equal(harness.state.requests.filter((request) => request.url === "/api/aco-accounts" && request.method === "POST").length, 1);
+  assert.equal(harness.state.requests.some((request) => request.url.endsWith("/links")), false);
+  const status = harness.find((node) => node.props.role === "status").props.children;
+  assert.match(status, /created 1 account/);
+  assert.match(status, /Warning:.*Missing profile.*Missing card.*missing@example\.com/);
 });

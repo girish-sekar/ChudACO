@@ -123,7 +123,7 @@ export default function SetupGuidePage() {
             <p className="mt-2 max-w-[68ch] text-[#9C9AAE]">Start with these top-level fields before moving to shipping and payment.</p>
             <ul className="mt-3 max-w-[68ch] list-disc space-y-2 pl-5 text-sm text-[#D7D6E4]">
               <li><strong>Account name:</strong> Enter your own label, such as Primary or Backup1, so you can identify the account later.</li>
-              <li><strong>Retailer:</strong> Select the retailer from the dropdown (Target, Pokemon Center, Sam&apos;s Club, Costco, or Bandai).</li>
+              <li><strong>Retailer:</strong> Select the retailer from the dropdown (Target, Pokemon Center, Sam&apos;s Club, Costco, Bandai, or US Mint).</li>
               <li><strong>Retailer login email:</strong> Enter the email or username used on that retailer account.</li>
               <li><strong>Retailer login password:</strong> Enter the password for that retailer account.</li>
               <li><strong>One checkout only:</strong> Leave this enabled if you want one successful checkout per SKU.</li>

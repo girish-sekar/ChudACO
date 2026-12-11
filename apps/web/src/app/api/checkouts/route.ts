@@ -7,6 +7,7 @@ import {
   fetchDiscordSuccessMessages,
   normalizeProfileName,
   parseUsernameFromProfile,
+  profileUsernameCandidate,
 } from "@/lib/discord-success";
 
 const IMAGE_MATCH_WINDOW_MS = 10 * 60 * 1000;
@@ -150,6 +151,7 @@ export async function GET(request: NextRequest) {
       const profileName = parseUsernameFromProfile(message.profile)?.toLowerCase()
         ?? normalizedProfile.split(/\s+/)[0];
       return currentNames.has(profileName)
+        || currentNames.has(profileUsernameCandidate(message.profile)?.toLowerCase() ?? "")
         || Array.from(currentNames).some((name) => normalizedProfile.startsWith(`${name} `));
     });
     const accounts = matchedMessages.length

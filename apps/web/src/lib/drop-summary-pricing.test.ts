@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { resolveDropSummaryOrderPrice, resolveDropSummaryPrice } from "./drop-summary-pricing";
+import { normalizeKnownItemName } from "./known-item-pricing";
 
 const rules = [
   { category: "1x Delta Reign Booster bundle", priceRangeLabel: "$31.99" },
@@ -41,10 +42,70 @@ test("prices Ascended Heroes Tech Sticker Collections at $19.99 each", () => {
   assert.equal(resolveDropSummaryOrderPrice(item, "Target", 2, rules), 39.98);
 });
 
+test("consolidates One Piece tin title variants and prices each tin at $12.99", () => {
+  const firstTitle = "One Piece Card Game Mini Case Set- Luffy/Shanks/Hancock- [TS-03]- Styles Vary";
+  const secondTitle = "[(1009154741) One Piece Card Game Mini Case Set- Luffy/Shanks/Hancock- [TS-03]- Styles Vary](https://www.target.com/p/-/-/A-1009154741)";
+  assert.equal(normalizeKnownItemName(firstTitle), "One Piece Card Game Mini Case Set");
+  assert.equal(normalizeKnownItemName(secondTitle), "One Piece Card Game Mini Case Set");
+  assert.equal(resolveDropSummaryPrice(firstTitle, "Target", rules), 12.99);
+  assert.equal(resolveDropSummaryOrderPrice(firstTitle, "Target", 2, rules), 25.98);
+  assert.equal(resolveDropSummaryOrderPrice(secondTitle, "Target", 1, rules), 12.99);
+});
+
+test("prices Mega Gardevoir at $54.99 per unit", () => {
+  const item = "Pokémon TCG: Mega Gardevoir ex Premium Collection";
+  assert.equal(resolveDropSummaryPrice(item, "Target", rules), 54.99);
+  assert.equal(resolveDropSummaryOrderPrice(item, "Target", 1, rules), 54.99);
+  assert.equal(resolveDropSummaryOrderPrice(item, "Target", 2, rules), 109.98);
+});
+
+test("prices One Piece Heroines Gift Collection at $45.99 per unit", () => {
+  const item = "One Piece Trading Card Game: One Piece Heroines - Gift Collection";
+  assert.equal(resolveDropSummaryPrice(item, "Target", []), 45.99);
+  assert.equal(resolveDropSummaryOrderPrice(item, "Target", 2, [], 0), 91.98);
+});
+
+test("prices LAVA Lamp and NeeDoh GWP colors at $30 per unit", () => {
+  const blue = "[(1011426606) LAVA Lamp + NeeDoh GWP Blue Lava](https://www.target.com/p/-/-/A-1011426606)";
+  const pink = "LAVA Lamp + NeeDoh GWP Pink Lava";
+  assert.equal(resolveDropSummaryPrice(blue, "Target", []), 30);
+  assert.equal(resolveDropSummaryPrice(pink, "Target", []), 30);
+  assert.equal(resolveDropSummaryOrderPrice(pink, "Target", 2, [], null), 60);
+});
+
+test("prices Unova Heavy Hitters at $79.99 per unit across title variants", () => {
+  const titles = [
+    "Pokémon Trading Card Game: Unova Heavy Hitters Premium Collection",
+    "[(1013645543) Pok&#233;mon Trading Card Game: Unova Heavy Hitters Premium Collection](https://www.target.com/p/-/-/A-1013645543)",
+  ];
+  for (const title of titles) {
+    assert.equal(resolveDropSummaryPrice(title, "Target", rules), 79.99);
+    for (const reportedPrice of [null, 154.98, 159.98]) {
+      assert.equal(resolveDropSummaryOrderPrice(title, "Target", 2, rules, reportedPrice), 159.98);
+    }
+  }
+  assert.equal(resolveDropSummaryPrice("Unova Heavy Hitters Booster Bundle", "Target", rules), null);
+});
+
 test("applies retailer-specific prices only to the matching retailer", () => {
   const item = "Pokémon TCG: 30th Celebration Ultra-Premium Collection- Night";
   assert.equal(resolveDropSummaryPrice(item, "Target", rules), 249.99);
   assert.equal(resolveDropSummaryPrice(item, "Pokemon Center", rules), 179.99);
+});
+
+test("Target Night UPC uses the Day UPC price even without pricing rules", () => {
+  const dayPrice = resolveDropSummaryPrice("1012850570", "Target", []);
+  assert.equal(dayPrice, 249.99);
+  for (const item of [
+    "Pokémon Trading Card Game: 30th Celebration Ultra-Premium Collection- Night",
+    "Pokémon TCG: 30th Celebration Ultra-Premium Collection - Night",
+    "30th Celebration UPC Night",
+  ]) {
+    assert.equal(resolveDropSummaryPrice(item, "Target", []), dayPrice);
+    assert.equal(resolveDropSummaryOrderPrice(item, "Target", 2, [], null), 499.98);
+    assert.equal(resolveDropSummaryOrderPrice(item, "Target", 2, [], 0), 499.98);
+    assert.equal(resolveDropSummaryPrice(item, "Pokemon Center", []), null);
+  }
 });
 
 test("prices Target Day and Ditto product IDs and scales them by quantity", () => {

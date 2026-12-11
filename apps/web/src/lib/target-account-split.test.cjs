@@ -12,7 +12,7 @@ const source = ts.transpileModule(fs.readFileSync(filename, "utf8"), {
 const context = { exports: {} };
 vm.runInNewContext(source, context, { filename });
 
-test("balances each owner's accounts with the odd remainder assigned to Valor", () => {
+test("balances each owner's accounts with the odd remainder assigned to Shikari", () => {
   const accounts = [
     { id: "one-1", userId: "one", accountNumber: 1 },
     { id: "two-2", userId: "two", accountNumber: 2 },
@@ -28,14 +28,14 @@ test("balances each owner's accounts with the odd remainder assigned to Valor", 
   const result = context.exports.splitTargetAccountsByOwner(accounts);
 
   assert.deepEqual(Array.from(result.valor, (account) => account.id), [
-    "four-1", "four-2", "one-1", "three-1", "three-2", "two-1",
+    "four-1", "four-2", "three-1", "two-1",
   ]);
   assert.deepEqual(Array.from(result.shikari, (account) => account.id), [
-    "four-3", "four-4", "three-3", "two-2",
+    "four-3", "four-4", "one-1", "three-2", "three-3", "two-2",
   ]);
 });
 
-test("keeps five profiles with Valor, then splits the remainder with ties to Valor", () => {
+test("splits profiles evenly per owner with ties assigned to Shikari", () => {
   const accounts = [];
   for (const [userId, count] of [["one", 1], ["five", 5], ["six", 6], ["seven", 7], ["nine", 9]]) {
     for (let accountNumber = 1; accountNumber <= count; accountNumber += 1) {
@@ -52,14 +52,16 @@ test("keeps five profiles with Valor, then splits the remainder with ties to Val
   };
 
   assert.deepEqual(accountsByOwner(result.valor), {
-    five: [1, 2, 3, 4, 5],
-    nine: [1, 2, 3, 4, 5, 6, 7],
-    one: [1],
-    seven: [1, 2, 3, 4, 5, 6],
-    six: [1, 2, 3, 4, 5, 6],
+    five: [4, 5],
+    nine: [6, 7, 8, 9],
+    seven: [5, 6, 7],
+    six: [4, 5, 6],
   });
   assert.deepEqual(accountsByOwner(result.shikari), {
-    nine: [8, 9],
-    seven: [7],
+    five: [1, 2, 3],
+    nine: [1, 2, 3, 4, 5],
+    one: [1],
+    seven: [1, 2, 3, 4],
+    six: [1, 2, 3],
   });
 });

@@ -7,6 +7,7 @@ import styles from "./modular-workspace.module.css";
 import { AccountPullActivity, latestAccountPull, type AccountPullsResponse } from "./pull-activity";
 import { CARD_BRAND_OPTIONS } from "@/lib/card-brand";
 import { EMAIL_PROVIDER_HOSTS, imapHostForProvider } from "@/lib/email-providers";
+import { AmazonLoginFields } from "@/components/amazon-login-fields";
 import {
   fetchJson,
   type AcoAccount,
@@ -15,6 +16,7 @@ import {
   type AcoProfileEntry,
   type CardOnFile,
   type LinkedAccountRef,
+  type RetailerLoginDraft,
 } from "@/lib/dashboard";
 
 type Section = "accounts" | "profiles" | "cards" | "imap";
@@ -23,7 +25,7 @@ type CsvRow = Record<string, string>;
 type ImportState = { rows: CsvRow[]; error: string | null; fileName: string };
 type Editor = { section: Section; id: string | null };
 type EditorTab = "account" | "logins" | "links";
-type LoginDraft = { retailer: string; loginEmail: string; loginPassword: string; enabled: boolean };
+type LoginDraft = RetailerLoginDraft;
 type LinkDraft = { profileId: string; cardId: string; imapConfigId: string; retailerCards: Record<string, string>; retailerProfiles: Record<string, string> };
 type LinkKey = Exclude<keyof LinkDraft, "retailerCards" | "retailerProfiles">;
 
@@ -35,7 +37,7 @@ const profileFields = [
 ] as const;
 
 const csvColumns: Record<Section, string[]> = {
-  accounts: ["accountNumber", "retailer", "loginEmail", "loginPassword", "enabled", "profileName", "defaultCardName", "retailerCardName", "imapEmail"],
+  accounts: ["accountNumber", "retailer", "loginEmail", "loginPassword", "enabled", "profileName", "defaultCardName", "retailerCardName", "imapEmail", "region", "authenticatorKey", "accountType", "cvv"],
   profiles: [
     "profileName", "shippingName", "shippingPhone", "shippingAddr", "shippingAddr2", "shippingCity", "shippingState", "shippingZip",
     "billingSameAsShipping", "billingName", "billingPhone", "billingAddr", "billingAddr2", "billingCity", "billingState", "billingZip",
@@ -54,7 +56,7 @@ const csvRequired: Record<Section, string[]> = {
 const csvExamples: Record<Section, string[]> = {
   accounts: [
     "REPLACE_ME_ACCOUNT_NUMBER", "Target", "REPLACE_ME_EMAIL@example.com", "REPLACE_ME_PASSWORD", "true",
-    "REPLACE_ME_PROFILE_NAME", "REPLACE_ME_CARD_NAME", "", "REPLACE_ME_IMAP_EMAIL@example.com",
+    "REPLACE_ME_PROFILE_NAME", "REPLACE_ME_CARD_NAME", "", "REPLACE_ME_IMAP_EMAIL@example.com", "", "", "", "",
   ],
   profiles: [
     "REPLACE_ME_PROFILE_NAME", "REPLACE_ME_NAME", "REPLACE_ME_PHONE", "REPLACE_ME_ADDRESS", "",
@@ -162,6 +164,7 @@ function accountBasePayload(account: AcoAccount) {
     email: account.email,
     emailProvider: account.emailProvider,
     onlyOneCheckout: account.onlyOneCheckout,
+    targetRaffleEnabled: account.targetRaffleEnabled,
     loginEmail: account.loginEmail ?? account.retailerLogins[0]?.loginEmail ?? account.email,
     shippingName: account.shippingName,
     shippingPhone: account.shippingPhone,
@@ -197,7 +200,7 @@ function downloadTemplate(section: Section) {
 }
 
 function csvPreviewValue(key: string, value: string): string {
-  if (key.toLowerCase().includes("password") || key.toLowerCase() === "cvv") return value ? "••••••" : "";
+  if (key.toLowerCase().includes("password") || key.toLowerCase() === "cvv" || key.toLowerCase() === "authenticatorkey") return value ? "••••••" : "";
   if (key.toLowerCase() === "cardnumber" && value) return `•••• ${value.replace(/\D/g, "").slice(-4)}`;
   return value;
 }
@@ -409,7 +412,7 @@ export function ModularAccountsWorkspace({
       const account = id ? accounts.find((entry) => entry.id === id) : undefined;
       setLoginDrafts(account
         ? (account.retailerLogins.length ? account.retailerLogins : [{ id: account.id, retailer: account.retailer, loginEmail: account.loginEmail ?? "", enabled: true }])
-            .map(({ retailer: loginRetailer, loginEmail, enabled }) => ({ retailer: loginRetailer, loginEmail, loginPassword: "", enabled }))
+            .map((login) => ({ ...login, loginPassword: "", authenticatorKey: "", cvv: undefined }))
         : [{ retailer: "", loginEmail: "", loginPassword: "", enabled: true }]);
       setLinkDraft({
         profileId: account?.profileId ?? "",
@@ -423,7 +426,11 @@ export function ModularAccountsWorkspace({
 
   function updateLoginDraft(index: number, field: keyof LoginDraft, value: string | boolean) {
     setEditorDirty(true);
-    setLoginDrafts((current) => current.map((login, entryIndex) => entryIndex === index ? { ...login, [field]: value } : login));
+    setLoginDrafts((current) => current.map((login, entryIndex) => entryIndex === index ? {
+      ...login,
+      ...(field === "retailer" ? { loginPasswordSet: false, authenticatorKeySet: false, cvvSet: false, cvv: undefined } : {}),
+      [field]: value,
+    } : login));
   }
 
   function closeEditor() {
@@ -557,9 +564,11 @@ export function ModularAccountsWorkspace({
     try {
       if (editor.section === "accounts") {
         const logins = loginDrafts.map((login) => ({
+          ...login,
           retailer: login.retailer.trim(),
           loginEmail: login.loginEmail.trim(),
-          loginPassword: login.loginPassword.trim() || undefined,
+          loginPassword: login.loginPassword.trim() ? login.loginPassword : undefined,
+          authenticatorKey: login.authenticatorKey?.trim() || undefined,
           enabled: login.enabled,
         }));
         if (logins.length === 0 || logins.some((login) => !login.retailer || !/^\S+@\S+\.\S+$/.test(login.loginEmail))) {
@@ -571,6 +580,8 @@ export function ModularAccountsWorkspace({
           email: editingAccount?.email ?? null,
           emailProvider: editingAccount?.emailProvider ?? null,
           onlyOneCheckout: formData.get("onlyOneCheckout") === "on",
+          targetRaffleEnabled: logins.some((login) => login.retailer.toLowerCase() === "target")
+            && formData.get("targetRaffleEnabled") === "on",
           loginEmail: logins[0].loginEmail,
           retailerLogins: logins,
           imapHost: editingAccount?.imapHost ?? null,
@@ -704,30 +715,29 @@ export function ModularAccountsWorkspace({
     const errors: string[] = [];
     const warnings: string[] = [];
     let imported = 0;
+    let createdAccounts = 0;
     const assertNoPlaceholders = (row: CsvRow) => {
       if (Object.values(row).some((value) => value.toUpperCase().includes("REPLACE_ME"))) {
         throw new Error("Replace all REPLACE_ME example values before importing this row.");
       }
     };
-    const accountFor = (row: CsvRow) => {
-      assertNoPlaceholders(row);
-      const number = Number(row.accountNumber);
-      if (!Number.isInteger(number) || number < 1) throw new Error("Account number must be a positive integer.");
-      const account = accounts.find((entry) => entry.accountNumber === number);
-      if (!account) throw new Error(`Account #${number} was not found.`);
-      return account;
-    };
-
     try {
       if (section === "accounts") {
-        const grouped = new Map<number, { account: AcoAccount; rows: CsvRow[] }>();
+        const grouped = new Map<string, { account: AcoAccount | null; sourceReference: string; rows: CsvRow[] }>();
         for (const row of importState.rows) {
           try {
-            const account = accountFor(row);
+            assertNoPlaceholders(row);
+            const sourceReference = clean(row.accountNumber);
+            if (!sourceReference) throw new Error("Account number is required.");
+            const number = Number(sourceReference);
+            const account = Number.isInteger(number) && number > 0
+              ? accounts.find((entry) => entry.accountNumber === number) ?? null
+              : null;
             if (!clean(row.retailer) || !/^\S+@\S+\.\S+$/.test(clean(row.loginEmail))) throw new Error("Retailer and valid loginEmail are required.");
-            const group = grouped.get(account.accountNumber) ?? { account, rows: [] };
+            const key = account ? `existing:${account.id}` : `new:${sourceReference.toLowerCase()}`;
+            const group = grouped.get(key) ?? { account, sourceReference, rows: [] };
             group.rows.push(row);
-            grouped.set(account.accountNumber, group);
+            grouped.set(key, group);
           } catch (error) {
             errors.push(`CSV row ${importState.rows.indexOf(row) + 2}: ${error instanceof Error ? error.message : "Invalid row."}`);
           }
@@ -736,9 +746,9 @@ export function ModularAccountsWorkspace({
         const cardIds = new Map(cards.map((card) => [card.label.toLowerCase(), card.id]));
         const imapIds = new Map(imapConfigs.map((config) => [config.email.toLowerCase(), config.id]));
 
-        for (const { account, rows } of grouped.values()) {
-          const logins: Array<{ retailer: string; loginEmail: string; loginPassword?: string; enabled: boolean }> =
-            account.retailerLogins.map(({ retailer, loginEmail, enabled }) => ({ retailer, loginEmail, enabled }));
+        for (const { account, sourceReference, rows } of grouped.values()) {
+          const logins: Array<Partial<LoginDraft> & Pick<LoginDraft, "retailer" | "loginEmail" | "enabled">> =
+            account?.retailerLogins.map(({ retailer, loginEmail, enabled }) => ({ retailer, loginEmail, enabled })) ?? [];
           for (const row of rows) {
             const retailer = clean(row.retailer);
             const current = logins.find((entry) => entry.retailer.toLowerCase() === retailer.toLowerCase());
@@ -747,17 +757,25 @@ export function ModularAccountsWorkspace({
               loginEmail: clean(row.loginEmail),
               loginPassword: clean(row.loginPassword) || undefined,
               enabled: row.enabled ? row.enabled.toLowerCase() === "true" : current?.enabled ?? true,
+              region: clean(row.region) || undefined,
+              authenticatorKey: clean(row.authenticatorKey) || undefined,
+              accountType: clean(row.accountType).toLowerCase() || undefined,
+              cvv: clean(row.cvv) || undefined,
             };
             if (current) Object.assign(current, next);
             else logins.push(next);
           }
           try {
             const links: Record<string, unknown> = {};
+            const linkErrors: string[] = [];
             const resolveLink = (column: string, ids: Map<string, string>, key: string, label: string) => {
               const name = rows.map((row) => clean(row[column])).find(Boolean);
               if (!name) return;
               const id = ids.get(name.toLowerCase());
-              if (!id) throw new Error(`${label} "${name}" was not found. Create it in its tab first.`);
+              if (!id) {
+                linkErrors.push(`${label} "${name}" was not found. Create it in its tab first.`);
+                return;
+              }
               links[key] = id;
             };
             resolveLink("profileName", profileIds, "profileId", "Profile");
@@ -768,19 +786,42 @@ export function ModularAccountsWorkspace({
               const name = clean(row.retailerCardName);
               if (!name) continue;
               const id = cardIds.get(name.toLowerCase());
-              if (!id) throw new Error(`Card "${name}" was not found. Create it in its tab first.`);
+              if (!id) {
+                linkErrors.push(`Card "${name}" was not found. Create it in its tab first.`);
+                continue;
+              }
               retailerCards[clean(row.retailer)] = id;
             }
             if (Object.keys(retailerCards).length) links.retailerCards = retailerCards;
+            if (account && linkErrors.length) throw new Error(linkErrors.join(" "));
 
-            await patchAccount(account, { retailerLogins: logins });
+            let targetAccount = account;
+            if (targetAccount) {
+              await patchAccount(targetAccount, { retailerLogins: logins });
+            } else {
+              const primaryLogin = logins[0];
+              const accountLabel = /^\d+$/.test(sourceReference)
+                ? `${primaryLogin.retailer} #${sourceReference}`
+                : sourceReference;
+              const created = await sendJson<AcoAccount>("/api/aco-accounts", "POST", {
+                label: accountLabel,
+                retailer: primaryLogin.retailer,
+                loginEmail: primaryLogin.loginEmail,
+                retailerLogins: logins,
+              });
+              targetAccount = created.data;
+              createdAccounts += 1;
+              if (created.warning) warnings.push(`${targetAccount.botProfileName}: ${created.warning}`);
+              if (linkErrors.length) warnings.push(`${targetAccount.botProfileName}: ${linkErrors.join(" ")}`);
+            }
             if (Object.keys(links).length) {
-              const linked = await sendJson(`/api/aco-accounts/${account.id}/links`, "PUT", links);
-              if (linked.warning) warnings.push(`Account #${account.accountNumber}: ${linked.warning}`);
+              const linked = await sendJson(`/api/aco-accounts/${targetAccount.id}/links`, "PUT", links);
+              if (linked.warning) warnings.push(`${targetAccount.botProfileName}: ${linked.warning}`);
             }
             imported += rows.length;
           } catch (error) {
-            errors.push(`Account #${account.accountNumber}: ${error instanceof Error ? error.message : "Could not update account."}`);
+            const label = account ? `Account #${account.accountNumber}` : `Account reference "${sourceReference}"`;
+            errors.push(`${label}: ${error instanceof Error ? error.message : "Could not import account."}`);
           }
         }
       } else {
@@ -864,7 +905,7 @@ export function ModularAccountsWorkspace({
       }
 
       await refreshAll();
-      setStatus(`${imported} row${imported === 1 ? "" : "s"} imported${errors.length ? `; ${errors.length} row${errors.length === 1 ? "" : "s"} need attention` : " successfully"}.${warnings.length ? ` Warning: ${warnings.join(" ")}` : ""}`);
+      setStatus(`${imported} row${imported === 1 ? "" : "s"} imported${createdAccounts ? `; created ${createdAccounts} account${createdAccounts === 1 ? "" : "s"}` : ""}${errors.length ? `; ${errors.length} row${errors.length === 1 ? "" : "s"} need attention` : " successfully"}.${warnings.length ? ` Warning: ${warnings.join(" ")}` : ""}`);
       setImportState((current) => ({ ...current, rows: [] }));
       if (fileRef.current) fileRef.current.value = "";
     } finally {
@@ -903,7 +944,7 @@ export function ModularAccountsWorkspace({
 
     const imap = account.imapConfigId ? imapById.get(account.imapConfigId) : undefined;
     const requiresImap = (account.retailerLogins.length ? account.retailerLogins : [{ retailer: account.retailer, enabled: true }])
-      .some((login) => login.enabled && login.retailer.trim().toLowerCase() !== "mattel");
+      .some((login) => login.enabled && !["mattel", "amazon"].includes(login.retailer.trim().toLowerCase()));
     if (requiresImap && !account.imapConfigId) {
       issues.push({ section: "accounts", targetId: account.id, message: "Link an IMAP inbox; IMAP sync and verification emails are unavailable." });
     } else if (requiresImap && imap && !imap.passwordSet) {
@@ -1137,7 +1178,9 @@ export function ModularAccountsWorkspace({
                           <div className={styles.loginBody}><div className="grid gap-4 sm:grid-cols-2">
                             <label className="grid min-w-0 gap-1.5 text-xs text-[#9C9AAE]"><span>Retailer</span><select required value={login.retailer} onChange={(event) => updateLoginDraft(index, "retailer", event.target.value)} className="min-w-0 rounded-md border border-[#2C2D3A] bg-[#101014] px-3 py-2 text-sm text-[#F2F1F6]"><option value="">Select retailer</option>{retailerChoices.map((retailer) => <option key={retailer} value={retailer}>{retailer}</option>)}</select></label>
                             <label className="grid min-w-0 gap-1.5 text-xs text-[#9C9AAE]"><span>Login email</span><input required type="email" autoComplete="off" value={login.loginEmail} onChange={(event) => updateLoginDraft(index, "loginEmail", event.target.value)} className="min-w-0 rounded-md border border-[#2C2D3A] bg-[#101014] px-3 py-2 text-sm text-[#F2F1F6]" /></label>
-                          </div><details className={styles.passwordDetails}><summary><LockKeyhole aria-hidden="true" className="h-3.5 w-3.5" />Password<span>{editingAccount ? "Change password" : "Set password"}</span></summary><div className={styles.passwordInput}><label className="grid gap-1.5 text-xs text-[#9C9AAE]"><span>{editingAccount ? "New password (blank keeps current)" : "Password (optional)"}</span><input autoComplete="new-password" type={visiblePasswords.has(index) ? "text" : "password"} value={login.loginPassword} onChange={(event) => updateLoginDraft(index, "loginPassword", event.target.value)} className="min-w-0 rounded-md border border-[#2C2D3A] bg-[#101014] px-3 py-2 text-sm text-[#F2F1F6]" /></label><button type="button" aria-label={visiblePasswords.has(index) ? "Hide password" : "Show password"} title={visiblePasswords.has(index) ? "Hide password" : "Show password"} onClick={() => setVisiblePasswords((current) => { const next = new Set(current); if (next.has(index)) next.delete(index); else next.add(index); return next; })}>{visiblePasswords.has(index) ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}</button></div></details></div>
+                          </div><details className={styles.passwordDetails} open={login.retailer.toLowerCase() === "amazon"}><summary><LockKeyhole aria-hidden="true" className="h-3.5 w-3.5" />Password<span>{editingAccount ? "Change password" : "Set password"}</span></summary><div className={styles.passwordInput}><label className="grid gap-1.5 text-xs text-[#9C9AAE]"><span>{login.loginPasswordSet ? "New password (blank keeps current)" : login.retailer.toLowerCase() === "amazon" ? "Password (required)" : "Password (optional)"}</span><input autoComplete="new-password" required={login.retailer.toLowerCase() === "amazon" && !login.loginPasswordSet} type={visiblePasswords.has(index) ? "text" : "password"} value={login.loginPassword} onChange={(event) => updateLoginDraft(index, "loginPassword", event.target.value)} className="min-w-0 rounded-md border border-[#2C2D3A] bg-[#101014] px-3 py-2 text-sm text-[#F2F1F6]" /></label><button type="button" aria-label={visiblePasswords.has(index) ? "Hide password" : "Show password"} title={visiblePasswords.has(index) ? "Hide password" : "Show password"} onClick={() => setVisiblePasswords((current) => { const next = new Set(current); if (next.has(index)) next.delete(index); else next.add(index); return next; })}>{visiblePasswords.has(index) ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}</button></div></details>
+                            <AmazonLoginFields login={login} onChange={(changes) => { setEditorDirty(true); setLoginDrafts((current) => current.map((entry, rowIndex) => rowIndex === index ? { ...entry, ...changes } : entry)); }} />
+                          </div>
                         </article>
                       ))}
                     </div>
@@ -1179,6 +1222,9 @@ export function ModularAccountsWorkspace({
                                   <small>{current && !current.cardId && !selected ? `${current.cardBrand ?? "Card"} ···· ${current.last4 ?? "----"}` : selectedCard ? `${selectedCard.cardBrand} ···· ${selectedCard.last4}` : "Not linked"}</small>
                                   {current?.cardId && !selected ? <span className="text-[#FFDB79]">Unlinking removes the {retailer} card; the default card is used instead.</span> : null}
                                   </label>
+                                  {retailer.toLowerCase() === "target" ? (
+                                    <label className={`${styles.checkoutSetting} col-span-full`}><span>Use for Target raffle wins</span><input className={styles.switch} type="checkbox" name="targetRaffleEnabled" defaultChecked={editingAccount?.targetRaffleEnabled ?? false} /></label>
+                                  ) : null}
                                 </div>
                               );
                             })}

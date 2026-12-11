@@ -4,12 +4,14 @@ import { z } from "zod";
 import { getAdminDiscordIds, getAuthenticatedContext } from "@/lib/api-auth";
 import { accountIdFilter } from "@/lib/admin-export";
 import { finishPullExport, type IncludedAccountPull } from "@/lib/account-pulls";
+import { decryptRetailerSecret, retailerLoginSelect } from "@/lib/retailer-login";
+import { amazonAccountCsv, type AmazonAccountCsvRow } from "@/lib/stellar-export";
 
 const querySchema = z.object({
   category: z.string().trim().toLowerCase().optional(),
   retailer: z.string().trim().min(1).optional(),
   retailers: z.string().trim().min(1).optional(),
-  mode: z.enum(["default", "imap"]).optional(),
+  mode: z.enum(["default", "imap", "amazon"]).optional(),
 });
 
 const HAYHA_RETAILERS = ["Target", "Bandai"];
@@ -21,6 +23,7 @@ const STELLAR_RETAILERS = [
   "Sam's Club",
   "Sams Club",
   "Costco",
+  "Amazon",
 ];
 
 function isHayhaRetailer(retailer: string): boolean {
@@ -38,7 +41,8 @@ function isStellarRetailer(retailer: string): boolean {
     norm === "sam's club" ||
     norm === "sams club" ||
     norm === "sam club" ||
-    norm === "costco"
+    norm === "costco" ||
+    norm === "amazon"
   );
 }
 
@@ -125,7 +129,13 @@ export async function GET(request: NextRequest) {
 
   const userFilters = parseRetailerFilters(parsed.data.retailer, parsed.data.retailers);
   const category = parsed.data.category;
-  const exportMode = parsed.data.mode ?? "default";
+  const exportMode = parsed.data.mode ?? (
+    category === "stellar" && userFilters.length > 0 && userFilters.every((retailer) => retailer.toLowerCase() === "amazon")
+      ? "amazon" : "default"
+  );
+  if (exportMode === "amazon" && category !== "stellar") {
+    return NextResponse.json({ error: "Amazon CSV is only supported for Stellar exports." }, { status: 400 });
+  }
 
   let effectiveRetailerFilters: string[] = [];
   let isCategoryFilter = false;
@@ -185,7 +195,7 @@ export async function GET(request: NextRequest) {
         };
 
   const accounts = await prisma.acoAccount.findMany({
-    where: { ...where, ...accountIdFilter(request) },
+    where: { ...where, ...await accountIdFilter(request) },
     orderBy: [{ retailer: "asc" }, { label: "asc" }],
     select: {
       id: true,
@@ -206,18 +216,49 @@ export async function GET(request: NextRequest) {
         },
       },
       retailerLogins: {
-        select: {
-          retailer: true,
-          loginEmail: true,
-          encryptedLoginPassword: true,
-          loginPasswordIv: true,
-          enabled: true,
-        },
+        select: retailerLoginSelect,
       },
     },
   });
 
   const included: IncludedAccountPull[] = [];
+  if (exportMode === "amazon") {
+    const rows: AmazonAccountCsvRow[] = [];
+    try {
+      for (const account of accounts) {
+        for (const login of account.retailerLogins) {
+          if (!login.enabled || login.retailer.toLowerCase() !== "amazon" ||
+              !effectiveRetailerFilters.some((retailer) => retailer.toLowerCase() === "amazon")) continue;
+          if (!login.loginEmail || !login.region || !["business", "personal"].includes(login.accountType)) {
+            throw new Error("Incomplete Amazon account details");
+          }
+          rows.push([
+            login.loginEmail,
+            decryptRetailerSecret(login.encryptedLoginPassword, login.loginPasswordIv),
+            login.region,
+            decryptRetailerSecret(login.encryptedAuthenticatorKey, login.authenticatorKeyIv),
+            login.accountType,
+            login.encryptedCvv || login.cvvIv ? decryptRetailerSecret(login.encryptedCvv, login.cvvIv) : "",
+            process.env.AMAZON_STELLAR_LOGIN_IP?.trim() ?? "",
+            "request",
+          ]);
+          included.push({ id: account.id, retailer: login.retailer });
+        }
+      }
+    } catch (error) {
+      console.error("Amazon account export failed:", error instanceof Error ? error.name : "Unknown error");
+      return NextResponse.json(
+        { error: "Unable to export Amazon accounts. Check that each enabled Amazon login has a password, region, account type, and authenticator key, and that the encryption key is configured correctly." },
+        { status: 422 },
+      );
+    }
+    return finishPullExport(request, authContext.discordId, "amazon-accounts", included, new NextResponse(amazonAccountCsv(rows), {
+      headers: {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": "attachment; filename=stellar-amazon-accounts.csv",
+      },
+    }));
+  }
   const lines = accounts
     .flatMap((account) => {
       const entries =
@@ -262,6 +303,7 @@ export async function GET(request: NextRequest) {
           }
           if (category === "stellar") {
             return (
+              entry.retailer.toLowerCase() !== "amazon" &&
               isStellarRetailer(entry.retailer) &&
               (effectiveRetailerFilters.length === 0 ||
                 effectiveRetailerFilters.some((r) => r.toLowerCase() === entry.retailer.toLowerCase()))

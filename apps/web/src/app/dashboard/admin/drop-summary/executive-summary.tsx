@@ -20,12 +20,13 @@ function daysInRange(from: string, to: string): number {
   return Math.max(1, Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000) + 1);
 }
 
-type BackgroundStyle = "profile" | "day" | "night";
+type BackgroundStyle = "profile" | "day" | "night" | "op";
 
 const backgroundOptions: Array<{ value: BackgroundStyle; label: string }> = [
   { value: "profile", label: "ChudACO" },
   { value: "day", label: "Day" },
   { value: "night", label: "Night" },
+  { value: "op", label: "OP" },
 ];
 
 export default function ExecutiveSummary({ data }: { data: DropSummaryResponse }) {
@@ -77,7 +78,9 @@ export default function ExecutiveSummary({ data }: { data: DropSummaryResponse }
       ? "linear-gradient(rgba(9,13,25,0.5), rgba(9,13,25,0.72)), url('/images/drop-recap-day.png')"
       : backgroundStyle === "night"
         ? "linear-gradient(rgba(8,10,26,0.36), rgba(8,10,26,0.64)), url('/images/drop-recap-night.png')"
-        : "radial-gradient(ellipse at 12% 8%, rgba(36,92,158,0.24), transparent 42%), radial-gradient(ellipse at 4% 88%, rgba(157,47,58,0.2), transparent 38%), linear-gradient(115deg, #11141b 0%, #14171e 56%, #18151a 100%)";
+        : backgroundStyle === "op"
+          ? "linear-gradient(rgba(7,12,24,0.38), rgba(7,12,24,0.68)), url('/images/Gemini_Generated_Image_705jm6705jm6705j.jpeg')"
+          : "radial-gradient(ellipse at 12% 8%, rgba(36,92,158,0.24), transparent 42%), radial-gradient(ellipse at 4% 88%, rgba(157,47,58,0.2), transparent 38%), linear-gradient(115deg, #11141b 0%, #14171e 56%, #18151a 100%)";
 
   return (
     <div className="space-y-4">

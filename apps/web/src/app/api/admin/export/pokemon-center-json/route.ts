@@ -244,7 +244,7 @@ export async function GET(request: NextRequest) {
 
   const accounts = await prisma.acoAccount.findMany({
     where: {
-      ...accountIdFilter(request),
+      ...await accountIdFilter(request),
       OR: [
         ...effectiveRetailerFilters.map((retailer) => ({
           retailer: { equals: retailer, mode: "insensitive" as const },

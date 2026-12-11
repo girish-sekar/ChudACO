@@ -152,7 +152,7 @@ export async function GET(request: NextRequest) {
     orderBy: { username: "asc" },
     include: {
       acoAccounts: {
-        where: accountIdFilter(request),
+        where: await accountIdFilter(request),
         orderBy: { label: "asc" },
         include: {
           cardOnFile: true,

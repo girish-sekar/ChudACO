@@ -64,8 +64,25 @@ export const DEFAULT_RETAILERS = [
   "Bandai",
   "Valor",
   "Mattel",
+  "Amazon",
+  "Menards",
+  "US Mint",
 ] as const;
 
+export type RetailerLoginDraft = {
+  id?: string;
+  retailer: string;
+  loginEmail: string;
+  loginPassword: string;
+  enabled: boolean;
+  region?: string;
+  accountType?: string;
+  authenticatorKey?: string;
+  cvv?: string | null;
+  loginPasswordSet?: boolean;
+  authenticatorKeySet?: boolean;
+  cvvSet?: boolean;
+};
 
 export type AcoAccount = {
   id: string;
@@ -77,6 +94,7 @@ export type AcoAccount = {
   email: string | null;
   emailProvider: string | null;
   onlyOneCheckout: boolean;
+  targetRaffleEnabled: boolean;
   loginEmail: string | null;
   shippingName: string | null;
   shippingPhone: string | null;
@@ -105,6 +123,11 @@ export type AcoAccount = {
     retailer: string;
     loginEmail: string;
     enabled: boolean;
+    region?: string;
+    accountType?: string;
+    loginPasswordSet?: boolean;
+    authenticatorKeySet?: boolean;
+    cvvSet?: boolean;
   }[];
   retailerCards?: {
     id: string;

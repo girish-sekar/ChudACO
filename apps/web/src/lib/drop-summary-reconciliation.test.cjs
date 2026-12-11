@@ -32,12 +32,25 @@ function loadPricing() {
   return context.exports;
 }
 
-async function summarize({ registered = false, discordMember = false, profilePrefix = "yeeming", profileFormat = "standard", profileUser = null, displayName = null, checkouts = true, checkoutCount = 1, messageCount = 3, product = item, checkoutPrice = 139.98, messagePrice = 139.98, mentionedUser = null } = {}) {
+function loadDiscordSuccess() {
+  const filename = path.join(__dirname, "discord-success.ts");
+  const source = ts.transpileModule(fs.readFileSync(filename, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  const context = {
+    exports: {},
+    require: (name) => name === "./known-item-pricing" ? loadKnownItemPricing() : require(name),
+  };
+  vm.runInNewContext(source, context, { filename });
+  return context.exports;
+}
+
+async function summarize({ registered = false, discordMember = false, profilePrefix = "yeeming", messageProfiles = null, profileFormat = "standard", profileUser = null, displayName = null, checkouts = true, checkoutCount = 1, checkoutUser = null, discordError = null, messageCount = 3, product = item, products = null, checkoutPrice = 139.98, messagePrice = 139.98, mentionedUser = null } = {}) {
   const checkout = {
     id: "checkout-1",
     acoAccountId: "account-1",
-    userId: "buyer-1",
-    user: { id: "buyer-1", username: "girishsekar", discordId: "registered-discord-id" },
+    userId: checkoutUser?.id ?? "buyer-1",
+    user: checkoutUser ?? { id: "buyer-1", username: "girishsekar", discordId: "registered-discord-id" },
     acoAccount: { id: "account-1", label: "Account 1" },
     item: product,
     retailer: "Target",
@@ -53,10 +66,10 @@ async function summarize({ registered = false, discordMember = false, profilePre
   const messages = ["07:27:26.298", "07:31:16.391", "07:32:27.694"].slice(0, messageCount).map((time, index) => ({
     messageId: `message-${index}`,
     occurredAt: new Date(`2026-10-16T${time}Z`),
-    profile: profileFormat === "alias"
+    profile: messageProfiles?.[index] ?? (profileFormat === "alias"
       ? `|| ${profilePrefix} Citi 2 ||`
-      : `${profilePrefix} - ${index === 1 ? "William's amex" : "William Chase"}`,
-    item: product,
+      : `${profilePrefix} - ${index === 1 ? "William's amex" : "William Chase"}`),
+    item: products?.[index] ?? product,
     quantity: "2",
     price: messagePrice,
     imageUrl: null,
@@ -70,7 +83,7 @@ async function summarize({ registered = false, discordMember = false, profilePre
         acoAccount: { findMany: async () => [] },
         user: {
           findMany: async ({ where }) => where?.username
-            ? (profileUser ? [profileUser] : [])
+            ? (profileUser && where.username.in.some((name) => name.toLowerCase() === profileUser.username.toLowerCase()) ? [profileUser] : [])
             : [{ id: "buyer-1", username: "registered-buyer", discordId: "registered-discord-id" }],
           findUnique: async ({ where }) => where.discordId === "registered-discord-id" && registered
             ? { id: "buyer-1", username: "registered-buyer" }
@@ -88,8 +101,10 @@ async function summarize({ registered = false, discordMember = false, profilePre
       getAdminDiscordIds: () => new Set(["admin"]),
     },
     "@/lib/drop-summary-pricing": loadPricing(),
+    "@/lib/known-item-pricing": loadKnownItemPricing(),
     "@/lib/discord-success": {
-      fetchDiscordSuccessMessages: async () => ({ messages, scanned: messages.length, error: null }),
+      profileUsernameCandidate: loadDiscordSuccess().profileUsernameCandidate,
+      fetchDiscordSuccessMessages: async () => ({ messages, scanned: messages.length, error: discordError }),
       parseUsernameFromProfile: (profile) => {
         const normalized = profile.replace(/^\|\|+|\|\|+$/g, "").trim();
         const separator = normalized.indexOf(" - ");
@@ -115,11 +130,11 @@ async function summarize({ registered = false, discordMember = false, profilePre
   });
 }
 
-async function loadUserCheckoutSummary() {
+async function loadUserCheckoutSummary({ profile = "|| girishsekar8392 Citi 2 ||", username = "girishsekar8392" } = {}) {
   const message = {
     messageId: "raw-success-1",
     occurredAt: new Date("2026-10-16T07:27:26.298Z"),
-    profile: "|| girishsekar8392 Citi 2 ||",
+    profile,
     item,
     quantity: "2",
     price: 139.98,
@@ -132,7 +147,7 @@ async function loadUserCheckoutSummary() {
       prisma: {
         checkout: { findMany: async () => [] },
         acoAccount: { findMany: async () => [] },
-        user: { findUnique: async () => ({ username: "girishsekar8392" }) },
+        user: { findUnique: async () => ({ username }) },
       },
     },
     "next/server": { NextResponse: { json: (data) => data } },
@@ -144,6 +159,7 @@ async function loadUserCheckoutSummary() {
       }),
     },
     "@/lib/discord-success": {
+      profileUsernameCandidate: loadDiscordSuccess().profileUsernameCandidate,
       fetchDiscordSuccessMessages: async () => ({ messages: [message], scanned: 1, error: null }),
       parseUsernameFromProfile: (profile) => {
         const normalized = profile.replace(/^\|\|+|\|\|+$/g, "").trim();
@@ -165,12 +181,40 @@ async function loadUserCheckoutSummary() {
   });
 }
 
-test("keeps all three unidentified buyer successes despite nearby identical checkouts", async () => {
+test("attributes member profile variants in both admin and user summaries", async () => {
+  for (const [prefix, username] of [
+    ["chriss_ snails", "chriss_snails"],
+    ["concord1389 ChudTV2.37", "concord1389"],
+  ]) {
+    const profileUser = { id: "profile-buyer", username, discordId: "profile-discord-id" };
+    const admin = await summarize({ profilePrefix: prefix, profileUser, checkouts: false, messageCount: 1 });
+    assert.equal(admin.topBuyers[0].userId, profileUser.id);
+    assert.equal(admin.topBuyers[0].count, 1);
+    for (const profile of [`${prefix} - account`, `|| ${prefix} ||`]) {
+      const user = await loadUserCheckoutSummary({ profile, username });
+      assert.equal(user.summarySuccesses.length, 1);
+    }
+  }
+});
+
+test("member profile aliases do not match longer unrelated usernames", async () => {
+  for (const [profile, username] of [
+    ["chriss_ snails2 - account", "chriss_snails"],
+    ["concord13890 - account", "concord1389"],
+  ]) {
+    const admin = await summarize({ profilePrefix: profile, profileUser: { id: "profile-buyer", username, discordId: "profile-discord-id" }, checkouts: false, messageCount: 1 });
+    assert.equal(admin.topBuyers.some((buyer) => buyer.userId === "profile-buyer"), false);
+    const user = await loadUserCheckoutSummary({ profile, username });
+    assert.equal(user.summarySuccesses.length, 0);
+  }
+});
+
+test("keeps unidentified successes in reconciliation but excludes the fallback buyer from totals", async () => {
   const summary = await summarize();
   assert.equal(summary.reconciliation.matchedInDatabase, 0);
   assert.equal(summary.reconciliation.gapCount, 3);
-  assert.equal(summary.totals.successfulCheckouts, 3);
-  assert.equal(summary.totals.totalDollarVolume, "419.94");
+  assert.equal(summary.totals.successfulCheckouts, 0);
+  assert.equal(summary.totals.totalDollarVolume, "0.00");
   assert.equal(summary.reconciliation.gapVolume, "419.94");
 });
 
@@ -250,6 +294,7 @@ test("Discord-only car successes contribute $76 per order and are not multiplied
   for (const messagePrice of [38, 76, null]) {
     const summary = await summarize({
       checkouts: false,
+      discordMember: true,
       product: "Hot Wheels RLC Exclusive RWB Porsche 930",
       messagePrice,
     });
@@ -260,6 +305,25 @@ test("Discord-only car successes contribute $76 per order and are not multiplied
     assert.equal(summary.reconciliation.gapVolume, "228.00");
     assert.equal(summary.reconciliation.gaps[0].price, "76.00");
   }
+});
+
+test("admin summary reconciles Unova Heavy Hitters titles and missing prices", async () => {
+  const summary = await summarize({
+    checkouts: false,
+    discordMember: true,
+    messageCount: 2,
+    messagePrice: null,
+    products: [
+      "[(1013645543) Pok&#233;mon Trading Card Game: Unova Heavy Hitters Premium Collection](https://www.target.com/p/-/-/A-1013645543)",
+      "Pokémon Trading Card Game: Unova Heavy Hitters Premium Collection",
+    ],
+  });
+  assert.equal(summary.totals.totalDollarVolume, "319.96");
+  assert.equal(summary.byItem.length, 1);
+  assert.equal(summary.byItem[0].count, 4);
+  assert.equal(summary.byItem[0].pricedCount, 4);
+  assert.equal(summary.byItem[0].volume, "319.96");
+  assert.equal(summary.reconciliation.gapVolume, "319.96");
 });
 
 test("individual checkout summary counts two cars as $76 spent", () => {
@@ -277,6 +341,7 @@ test("individual checkout summary counts two cars as $76 spent", () => {
       useState: (initial) => [initial, () => {}],
     },
     "@/lib/drop-summary-pricing": loadPricing(),
+    "@/lib/known-item-pricing": loadKnownItemPricing(),
     "@/lib/drop-summary-image": {
       copySummaryPng: async () => {},
       downloadSummaryPng: () => {},
@@ -298,6 +363,57 @@ test("individual checkout summary counts two cars as $76 spent", () => {
     assert.equal(summary.pricedCheckouts, 1);
     assert.equal(summary.topProducts[0].volume, 76);
   }
+  context.exports.default({
+    checkouts: [
+      { status: "success", item: "[(1012850570) ](https://www.target.com/p/-/-/A-1012850570)", retailer: "Target", qtyLabel: "1", price: 249.99, occurredAt: from.toISOString() },
+      { status: "success", item: "Pokémon Trading Card Game: 30th Celebration Ultra-Premium Collection- Day", retailer: "Target", qtyLabel: "1", price: 249.99, occurredAt: from.toISOString() },
+    ],
+    username: "FroakieFlick",
+    avatarUrl: null,
+    pricingRules: [],
+  });
+  assert.equal(summary.productCount, 1);
+  assert.equal(summary.topProducts[0].units, 2);
+  context.exports.default({
+    checkouts: [
+      { status: "success", item: "[(1010892076) Pok&#233;mon Trading Card Game: 30th Celebration Elite Trainer Box](https://www.target.com/p/-/-/A-1010892076)", retailer: "Target", qtyLabel: "1", price: 69.99, occurredAt: from.toISOString() },
+      { status: "success", item: "Pokémon Trading Card Game: 30th Celebration Elite Trainer Box - $69.99", retailer: "Target", qtyLabel: "1", price: 69.99, occurredAt: from.toISOString() },
+    ],
+    username: "FroakieFlick",
+    avatarUrl: null,
+    pricingRules: [],
+  });
+  assert.equal(summary.productCount, 1);
+  assert.equal(summary.topProducts[0].units, 2);
+  context.exports.default({
+    checkouts: [
+      { status: "success", item: "[(1013645543) Pok&#233;mon Trading Card Game: Unova Heavy Hitters Premium Collection](https://www.target.com/p/-/-/A-1013645543)", retailer: "Target", qtyLabel: "Qty 2", price: 0, occurredAt: from.toISOString() },
+      { status: "success", item: "Pokémon Trading Card Game: Unova Heavy Hitters Premium Collection", retailer: "Target", qtyLabel: "Qty 2", price: 154.98, occurredAt: from.toISOString() },
+    ],
+    username: "FroakieFlick",
+    avatarUrl: null,
+    pricingRules: [],
+  });
+  assert.equal(summary.totalSpend, 319.96);
+  assert.equal(summary.productCount, 1);
+  assert.equal(summary.topProducts[0].units, 4);
+  assert.equal(summary.topProducts[0].pricedUnits, 4);
+  assert.equal(summary.hasUnpricedSuccess, false);
+});
+
+test("admin summary groups retailer product ID and plain labels together", async () => {
+  const summary = await summarize({
+    checkouts: false,
+    discordMember: true,
+    messageCount: 2,
+    products: [
+      "[(1010892076) Pok&#233;mon Trading Card Game: 30th Celebration Elite Trainer Box](https://www.target.com/p/-/-/A-1010892076)",
+      "Pokémon Trading Card Game: 30th Celebration Elite Trainer Box - $139.98",
+    ],
+  });
+  assert.equal(summary.byItem.length, 1);
+  assert.equal(summary.byItem[0].count, 4);
+  assert.equal(summary.byItem[0].volume, "279.96");
 });
 
 test("shows the Discord display name instead of the stored login for top buyers", async () => {
@@ -577,17 +693,44 @@ test("backfills known Target Day and Ditto prices from product IDs", () => {
   assert.equal(pricing.resolveDropSummaryOrderPrice("1012663804", "Target", 2, []), 99.98);
 });
 
-test("links unmapped Yeeming checkouts to the fallback buyer", async () => {
+test("excludes fallback buyer successes from summary totals but retains reconciliation details", async () => {
   const summary = await summarize();
-  assert.equal(summary.totals.uniqueBuyers, 1);
-  const buyer = summary.topBuyers.find((entry) => entry.username === "steak_n_fries");
-  assert.ok(buyer);
-  assert.equal(buyer.userId, "fallback-buyer");
-  assert.equal(buyer.count, 3);
-  assert.equal(buyer.volume, "419.94");
+  assert.equal(summary.totals.uniqueBuyers, 0);
+  assert.equal(summary.topBuyers.length, 0);
+  assert.equal(summary.byRetailer.length, 0);
+  assert.equal(summary.byItem.length, 0);
+  assert.equal(summary.byDay.length, 0);
+  assert.equal(summary.recent.length, 0);
   for (const gap of summary.reconciliation.gaps) {
     assert.equal(gap.username, "steak_n_fries");
     assert.equal(gap.userId, "fallback-buyer");
     assert.equal(gap.resolved, true);
   }
+});
+
+test("keeps other buyers in the summary when fallback successes are excluded", async () => {
+  const summary = await summarize({
+    checkouts: false,
+    messageCount: 2,
+    messageProfiles: ["yeeming - account", "member - account"],
+    profileUser: { id: "member-id", username: "member", discordId: "member-discord-id" },
+  });
+  assert.equal(summary.totals.successfulCheckouts, 1);
+  assert.equal(summary.totals.totalDollarVolume, "139.98");
+  assert.equal(summary.topBuyers.length, 1);
+  assert.equal(summary.topBuyers[0].userId, "member-id");
+  assert.equal(summary.byItem[0].count, 2);
+  assert.equal(summary.reconciliation.gapCount, 2);
+});
+
+test("excludes the account from database-only summaries", async () => {
+  const excluded = await summarize({
+    discordError: "not_configured",
+    checkoutUser: { id: "fallback-buyer", username: "renamed", discordId: "346422586931937280" },
+  });
+  assert.equal(excluded.totals.successfulCheckouts, 0);
+  assert.equal(excluded.topBuyers.length, 0);
+  const included = await summarize({ discordError: "not_configured" });
+  assert.equal(included.totals.successfulCheckouts, 1);
+  assert.equal(included.topBuyers.length, 1);
 });

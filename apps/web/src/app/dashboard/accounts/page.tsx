@@ -10,7 +10,9 @@ import {
   type AcoAccount,
   type CardOnFile,
   type Retailer,
+  type RetailerLoginDraft,
 } from "@/lib/dashboard";
+import { AmazonLoginFields } from "@/components/amazon-login-fields";
 import { CARD_BRAND_OPTIONS, normalizeCardBrand } from "@/lib/card-brand";
 import { EMAIL_PROVIDER_HOSTS } from "@/lib/email-providers";
 import { ModularAccountsWorkspace } from "./modular-workspace";
@@ -52,12 +54,8 @@ type FormState = {
   email: string;
   emailProvider: string;
   onlyOneCheckout: boolean;
-  retailerLogins: Array<{
-    retailer: string;
-    loginEmail: string;
-    loginPassword: string;
-    enabled: boolean;
-  }>;
+  targetRaffleEnabled: boolean;
+  retailerLogins: RetailerLoginDraft[];
   shippingName: string;
   shippingPhone: string;
   shippingAddr: string;
@@ -98,6 +96,7 @@ const defaultFormState: FormState = {
   email: "",
   emailProvider: "",
   onlyOneCheckout: true,
+  targetRaffleEnabled: false,
   retailerLogins: [{ retailer: "", loginEmail: "", loginPassword: "", enabled: true }],
   shippingName: "",
   shippingPhone: "",
@@ -275,9 +274,11 @@ export default function AccountsPage() {
       email: account.email ?? "",
       emailProvider: normalizedProvider,
       onlyOneCheckout: account.onlyOneCheckout,
+      targetRaffleEnabled: account.targetRaffleEnabled,
       retailerLogins:
         account.retailerLogins.length > 0
           ? account.retailerLogins.map((entry) => ({
+              ...entry,
               retailer: entry.retailer,
               loginEmail: entry.loginEmail,
               loginPassword: "",
@@ -343,7 +344,11 @@ export default function AccountsPage() {
     setFormState((current) => ({
       ...current,
       retailerLogins: current.retailerLogins.map((entry, entryIndex) =>
-        entryIndex === index ? { ...entry, [field]: value } : entry,
+        entryIndex === index ? {
+          ...entry,
+          ...(field === "retailer" ? { loginPasswordSet: false, authenticatorKeySet: false, cvvSet: false, cvv: undefined } : {}),
+          [field]: value,
+        } : entry,
       ),
     }));
   }
@@ -445,6 +450,7 @@ export default function AccountsPage() {
 
     const cleanedRetailerLogins = formState.retailerLogins
       .map((entry) => ({
+        ...entry,
         retailer: entry.retailer.trim(),
         loginEmail: entry.loginEmail.trim(),
         loginPassword: entry.loginPassword,
@@ -526,6 +532,8 @@ export default function AccountsPage() {
       email: formState.email,
       emailProvider: formState.emailProvider || null,
       onlyOneCheckout: formState.onlyOneCheckout,
+      targetRaffleEnabled: formState.retailerLogins.some((login) => login.retailer.toLowerCase() === "target")
+        && formState.targetRaffleEnabled,
       loginEmail: firstRetailLogin.loginEmail,
       retailerLogins: cleanedRetailerLogins,
       shippingName: formState.shippingName || null,
@@ -919,6 +927,12 @@ export default function AccountsPage() {
             />
             Only one checkout
           </label>
+          {formState.retailerLogins.some((login) => login.retailer.toLowerCase() === "target") ? (
+            <label className="flex items-center gap-2 rounded-md border border-[#2C2D3A] bg-[#101014] px-3 py-2 text-sm text-[#9C9AAE] md:col-span-2">
+              <input type="checkbox" checked={formState.targetRaffleEnabled} onChange={(event) => setFormState((current) => ({ ...current, targetRaffleEnabled: event.target.checked }))} />
+              Use for Target raffle wins
+            </label>
+          ) : null}
 
           {/* 2. Retailer logins */}
           <div className="rounded-md border border-[#2C2D3A] bg-[#101014] p-3 md:col-span-2">
@@ -976,8 +990,11 @@ export default function AccountsPage() {
                           setRetailerLoginField(index, "loginPassword", event.target.value)
                         }
                         type="password"
+                        required={entry.retailer.toLowerCase() === "amazon" && !entry.loginPasswordSet}
                         placeholder={
-                          editingId
+                          entry.retailer.toLowerCase() === "amazon"
+                            ? entry.loginPasswordSet ? "Leave blank to keep current password" : "Amazon login password (required)"
+                            : editingId
                             ? "Optional: leave blank to keep or no-password guest"
                             : "Optional: retail login password (guest checkout can be blank)"
                         }
@@ -1002,6 +1019,12 @@ export default function AccountsPage() {
                       />
                       Enabled (disabled retailers are skipped from admin exports)
                     </label>
+                    <div className="md:col-span-3">
+                      <AmazonLoginFields login={entry} onChange={(changes) => setFormState((current) => ({
+                        ...current,
+                        retailerLogins: current.retailerLogins.map((login, rowIndex) => rowIndex === index ? { ...login, ...changes } : login),
+                      }))} />
+                    </div>
                   </div>
                 );
               })}

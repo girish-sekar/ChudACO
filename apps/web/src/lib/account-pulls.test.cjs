@@ -67,6 +67,20 @@ test("empty exports do not create pulls or notification jobs", async () => {
   assert.equal(state.jobs.length, 0);
 });
 
+test("Amazon and Costco companion files complete one three-part export action", async () => {
+  const { state, request, finish, normalize } = setup();
+  const query = "?category=stellar&retailers=Amazon,Costco";
+  assert.equal(normalize("amazon"), "Amazon");
+  await finish(request("POST", `${query}&mode=amazon`, "3"), [{ id: "a1", retailer: "Amazon" }], "amazon-accounts");
+  assert.equal(state.batch.completedAt, null);
+  await finish(request("POST", `${query}&mode=default`, "3"), [{ id: "a2", retailer: "Costco" }]);
+  assert.equal(state.batch.completedAt, null);
+  await finish(request("POST", `${query}&mode=imap`, "3"), [{ id: "a2", retailer: "Costco" }], "imap");
+  assert.ok(state.batch.completedAt);
+  assert.equal(state.batch.parts.length, 3);
+  assert.equal(state.pulls.length, 3);
+});
+
 test("completed action IDs cannot be reused for different export types", async () => {
   const { request, finish } = setup();
   await finish(request(), [{ id: "a1", retailer: "Target" }]);

@@ -57,6 +57,9 @@ function setup(route = "shikari") {
     "@/lib/payment-info": { getGoogleSheetsConfig: () => ({ spreadsheetId: "sheet", sheetName: "cards", keyPath: "key" }) },
     "@/lib/sheet-card": loadHelper("sheet-card.ts"),
     "@/lib/export-email": loadHelper("export-email.ts"),
+    "@/lib/stellar-export": loadHelper("stellar-export.ts"),
+    "@/lib/target-raffle": loadHelper("target-raffle.ts"),
+    "@/lib/retailer-login": { retailerLoginSelect: {} },
     "@/lib/account-pulls": { finishPullExport: async (_request, _admin, _type, included, response) => {
       state.included = included;
       state.exportMethod = _request.method;
@@ -73,7 +76,8 @@ function setup(route = "shikari") {
       return ids ? { id: { in: ids.split(",") } } : {};
     } },
   };
-  const source = fs.readFileSync(path.resolve(__dirname, `../app/api/admin/export/${route}/route.ts`), "utf8");
+  const source = fs.readFileSync(path.resolve(__dirname, route === "target-raffle"
+    ? "../app/api/admin/target-raffle/route.ts" : `../app/api/admin/export/${route}/route.ts`), "utf8");
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   });
@@ -83,8 +87,95 @@ function setup(route = "shikari") {
     return dependencies[name];
   } });
   return { state, get: (query = "") => exports.GET(new NextRequest(`http://localhost/api/admin/export/${route}${query}`)),
-    post: (query = "") => exports.POST(new NextRequest(`http://localhost/api/admin/export/${route}${query}`, { method: "POST" })) };
+    post: (query = "", body) => exports.POST(new NextRequest(`http://localhost/api/admin/export/${route}${query}`, {
+      method: "POST", ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { "Content-Type": "application/json" } }),
+    })) };
 }
+
+test("raffle profiles use a distinct supplied email per selected account without changing source data", async () => {
+  const { state, post } = setup();
+  const first = { ...state.accounts[0], targetRaffleEnabled: true };
+  const second = { ...first, id: "account-2", botProfileName: "Second profile" };
+  state.accounts = [first, second];
+  const secondCard = [...state.sheetRows[0]];
+  secondCard[28] = JSON.stringify({ acoAccountId: "account-2", retailer: "Target" });
+  state.sheetRows.push(secondCard);
+  first.retailerProfiles = [{ retailer: "Target", profile: {
+    shippingName: "Raffle Winner", shippingAddr: "456 Winner St", shippingCity: "Seattle", shippingState: "WA", shippingZip: "98101",
+    billingSameAsShipping: false, billingName: "Billing Person", billingAddr: "789 Billing St",
+    billingCity: "Portland", billingState: "OR", billingZip: "97201",
+  } }];
+  const response = await post("?mode=profiles&raffle=true&retailers=Costco", { profiles: [
+    { accountId: first.id, email: "winner-one@target.test" },
+    { accountId: second.id, email: "winner-two@target.test" },
+  ] });
+  assert.equal(response.status, 200);
+  const csv = await response.text();
+  assert.match(csv, /Raffle,Winner,winner-one@target.test/);
+  assert.match(csv, /Test,User,winner-two@target.test/);
+  assert.match(csv, /4111111111111111,07,2030,0335,456 Winner St,,Seattle,WA,98101,US,Billing,Person,789 Billing St,,Portland,OR,97201,US/);
+  assert.doesNotMatch(csv, /costco@|target@retailer/);
+  assert.match(response.headers.get("content-disposition"), /shikari-target-raffle-profiles.csv/);
+  assert.equal(state.query.where.id.in.join(","), "account-1,account-2");
+  assert.equal(state.query.where.AND[0].targetRaffleEnabled, true);
+  assert.equal(state.query.where.AND[0].OR[0].retailerLogins.some.enabled, true);
+  assert.equal(state.query.where.OR[0].retailer.equals, "Target");
+  assert.ok(state.included.every((entry) => entry.retailer === "Target"));
+  assert.equal(first.retailerLogins[0].loginEmail, "target@retailer.test");
+  assert.equal(first.email, "mailbox@example.test");
+});
+
+test("raffle exports reject invalid, duplicate, empty, missing, or revoked selections before loading cards", async () => {
+  const { state, get, post } = setup();
+  const query = "?mode=profiles&raffle=true";
+  assert.equal((await get(query)).status, 400);
+  assert.equal((await post("?raffle=true", { profiles: [] })).status, 400);
+  for (const body of [undefined, {}, { profiles: [] }, { profiles: [{ accountId: "account-1", email: "invalid" }] },
+    { profiles: [{ accountId: "account-1", email: "one@test.com" }, { accountId: "account-1", email: "two@test.com" }] }]) {
+    assert.equal((await post(query, body)).status, 400);
+  }
+  const body = { profiles: [{ accountId: "account-1", email: "winner@target.test" }] };
+  state.accounts = [{ ...state.accounts[0], targetRaffleEnabled: false }];
+  assert.equal((await post(query, body)).status, 400);
+  state.accounts = [];
+  assert.equal((await post(query, body)).status, 400);
+  assert.equal(state.sheetCalls, 0);
+  assert.equal(state.included, undefined);
+});
+
+test("raffle exports fail rather than downloading a partial file when a selected card is incomplete", async () => {
+  const { state, post } = setup();
+  const valid = { ...state.accounts[0], targetRaffleEnabled: true };
+  state.accounts = [valid, { ...valid, id: "missing-card", botProfileName: "Missing card", cardOnFile: null }];
+  const response = await post("?mode=profiles&raffle=true", {
+    profiles: [{ accountId: "account-1", email: "winner@target.test" }, { accountId: "missing-card", email: "second@target.test" }],
+  });
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /CVV/);
+  assert.equal(state.included, undefined);
+});
+
+test("raffle profile listing is admin-only and queries only opted-in enabled Target accounts", async () => {
+  const { state, get } = setup("target-raffle");
+  state.auth = null;
+  assert.equal((await get()).status, 401);
+  state.auth = { discordId: "not-admin" };
+  assert.equal((await get()).status, 403);
+  assert.equal(state.query, null);
+  state.auth = { discordId: "admin" };
+  const response = await get();
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(state.query.where.targetRaffleEnabled, true);
+  const [modern, legacy] = state.query.where.OR;
+  assert.equal(modern.retailerLogins.some.retailer.equals, "Target");
+  assert.equal(modern.retailerLogins.some.enabled, true);
+  assert.equal(legacy.retailer.equals, "Target");
+  assert.equal(Object.keys(legacy.retailerLogins.none).length, 0);
+  assert.equal(state.query.select.user.select.username, true);
+  assert.equal(state.query.select.encryptedPassword, undefined);
+  assert.equal(state.query.select.cardOnFile, undefined);
+});
 
 test("accounts default to Target, deduplicate enabled logins, and apply account selection", async () => {
   const { state, get } = setup();
@@ -245,6 +336,82 @@ test("JSON exports record only the selected retailer and accepted accounts", asy
     assert.equal(state.included.length, 1, route);
     assert.ok(state.included.every((entry) => entry.retailer === retailer), route);
   }
+});
+
+test("Hayha profiles export filtered Menards accounts with their retailer-specific details", async () => {
+  const { state, post } = setup("target-json");
+  const account = state.accounts[0];
+  const menards = { retailer: "Menards", loginEmail: "menards@retailer.test", enabled: true };
+  account.retailerLogins = [account.retailerLogins[0], menards];
+  account.retailerProfiles = [{ retailer: "Menards", profile: { shippingName: "Menards Customer" } }];
+  account.retailerCards = [{ ...account.cardOnFile, retailer: "Menards" }];
+  state.accounts = [account, { ...account, id: "disabled", retailerLogins: [{ ...menards, enabled: false }] }];
+  state.sheetRows[0][28] = JSON.stringify({ acoAccountId: account.id, retailer: "Menards" });
+
+  const response = await post("?retailers=menards&accountIds=account-1");
+  const profiles = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(state.query.where.id.in.join(","), "account-1");
+  assert.equal(state.query.where.OR[0].retailer.equals, "menards");
+  assert.equal(state.query.where.OR[1].retailerLogins.some.retailer.equals, "menards");
+  assert.equal(profiles.length, 1);
+  assert.equal(profiles[0].shipping.firstName, "Menards");
+  assert.equal(profiles[0].shipping.email, "menards@retailer.test");
+  assert.equal(profiles[0].cardInfo.cardNumber, "4111111111111111");
+  assert.equal(state.included.length, 1);
+  assert.equal(state.included[0].id, "account-1");
+  assert.equal(state.included[0].retailer, "menards");
+});
+
+test("Hayha profiles include Menards by default while retaining other retailer filters", async () => {
+  const { state, post } = setup("target-json");
+  const account = state.accounts[0];
+  account.retailerLogins = [{ retailer: "Menards", loginEmail: "menards@retailer.test", enabled: true }];
+  state.accounts = [account];
+  const response = await post();
+  assert.equal((await response.json()).length, 1);
+  assert.deepEqual(Array.from(state.query.where.OR.slice(0, 3), (entry) => entry.retailer.equals), ["Target", "Bandai", "Menards"]);
+  assert.equal(state.included[0].retailer, "Menards");
+
+  const unrelated = await post("?retailers=Costco");
+  assert.deepEqual(await unrelated.json(), []);
+});
+
+test("Hayha profiles export US Mint with its retailer-specific details", async () => {
+  const { state, post } = setup("target-json");
+  const account = state.accounts[0];
+  const login = { retailer: "US Mint", loginEmail: "mint@retailer.test", enabled: true };
+  account.retailerLogins = [account.retailerLogins[0], login];
+  account.retailerProfiles = [{ retailer: "US Mint", profile: { shippingName: "Mint Customer" } }];
+  account.retailerCards = [{ ...account.cardOnFile, retailer: "US Mint" }];
+  state.accounts = [account, { ...account, id: "disabled", retailerLogins: [{ ...login, enabled: false }] }];
+  state.sheetRows[0][28] = JSON.stringify({ acoAccountId: account.id, retailer: "US Mint" });
+
+  const response = await post("?retailers=us%20mint&accountIds=account-1");
+  const profiles = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(state.query.where.id.in.join(","), "account-1");
+  assert.equal(state.query.where.OR[0].retailer.equals, "us mint");
+  assert.equal(state.query.where.OR[1].retailerLogins.some.retailer.equals, "us mint");
+  assert.equal(profiles.length, 1);
+  assert.equal(profiles[0].shipping.firstName, "Mint");
+  assert.equal(profiles[0].shipping.email, "mint@retailer.test");
+  assert.equal(profiles[0].cardInfo.cardNumber, "4111111111111111");
+  assert.equal(state.included.length, 1);
+  assert.equal(state.included[0].id, "account-1");
+  assert.equal(state.included[0].retailer, "us mint");
+});
+
+test("Hayha profiles include US Mint when no retailer filter is selected", async () => {
+  const { state, post } = setup("target-json");
+  const account = state.accounts[0];
+  account.retailerLogins = [{ retailer: "US Mint", loginEmail: "mint@retailer.test", enabled: true }];
+  state.accounts = [account];
+
+  const response = await post();
+  assert.equal((await response.json()).length, 1);
+  assert.ok(state.query.where.OR.some((entry) => entry.retailer?.equals === "US Mint"));
+  assert.equal(state.included[0].retailer, "US Mint");
 });
 
 test("failed Pokemon Center profile exports never record a pull", async () => {

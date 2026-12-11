@@ -9,10 +9,23 @@ import { findSheetCardRow } from "@/lib/sheet-card";
 import { withRetailerProfile } from "@/lib/aco-library";
 import { resolveExportEmail } from "@/lib/export-email";
 import { finishPullExport, type IncludedAccountPull } from "@/lib/account-pulls";
+import { targetRaffleAccountWhere } from "@/lib/target-raffle";
 
 const querySchema = z.object({
   mode: z.enum(["accounts", "imap", "profiles"]).default("accounts"),
   retailers: z.string().trim().min(1).optional(),
+  raffle: z.literal("true").optional(),
+});
+
+const raffleSchema = z.object({
+  profiles: z.array(z.object({
+    accountId: z.string().trim().min(1),
+    email: z.string().trim().email(),
+  })).min(1),
+}).superRefine(({ profiles }, context) => {
+  if (new Set(profiles.map((profile) => profile.accountId)).size !== profiles.length) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: "Select each profile only once." });
+  }
 });
 
 function decryptPassword(value: string | null, iv: string | null): string | null {
@@ -70,12 +83,24 @@ export async function GET(request: NextRequest) {
   const parsed = querySchema.safeParse({
     mode: request.nextUrl.searchParams.get("mode") ?? undefined,
     retailers: request.nextUrl.searchParams.get("retailers") ?? undefined,
+    raffle: request.nextUrl.searchParams.get("raffle") ?? undefined,
   });
   if (!parsed.success) {
     return NextResponse.json({ error: "Invalid query parameters" }, { status: 400 });
   }
+  const raffleEmails = new Map<string, string>();
+  if (parsed.data.raffle) {
+    if (request.method !== "POST" || parsed.data.mode !== "profiles") {
+      return NextResponse.json({ error: "Raffle exports require a profile POST request." }, { status: 400 });
+    }
+    const body = raffleSchema.safeParse(await request.json().catch(() => null));
+    if (!body.success) {
+      return NextResponse.json({ error: "Select at least one unique profile and provide a valid Target email for each." }, { status: 400 });
+    }
+    for (const profile of body.data.profiles) raffleEmails.set(profile.accountId, profile.email);
+  }
   const retailers = Array.from(new Set(
-    (parsed.data.retailers ?? "Target").split(",").map((value) => value.trim()).filter(Boolean),
+    (parsed.data.raffle ? "Target" : parsed.data.retailers ?? "Target").split(",").map((value) => value.trim()).filter(Boolean),
   ));
   if (retailers.length === 0) {
     return NextResponse.json({ error: "Select at least one retailer." }, { status: 400 });
@@ -83,7 +108,11 @@ export async function GET(request: NextRequest) {
 
   const accounts = await prisma.acoAccount.findMany({
     where: {
-      ...accountIdFilter(request),
+      ...(parsed.data.raffle ? {
+        AND: [targetRaffleAccountWhere],
+        id: { in: Array.from(raffleEmails.keys()) },
+      } : {}),
+      ...(!parsed.data.raffle ? await accountIdFilter(request) : {}),
       OR: retailers.flatMap((retailer) => [
         { retailer: { equals: retailer, mode: "insensitive" as const } },
         { retailerLogins: { some: { retailer: { equals: retailer, mode: "insensitive" as const }, enabled: true } } },
@@ -97,6 +126,10 @@ export async function GET(request: NextRequest) {
       retailerProfiles: { include: { profile: true } },
     },
   });
+
+  if (parsed.data.raffle && (accounts.length !== raffleEmails.size || accounts.some((account) => !account.targetRaffleEnabled))) {
+    return NextResponse.json({ error: "One or more selected profiles are no longer enabled for Target raffles. Refresh the list and try again." }, { status: 400 });
+  }
 
   const included: IncludedAccountPull[] = [];
   if (parsed.data.mode === "profiles") {
@@ -144,7 +177,7 @@ export async function GET(request: NextRequest) {
           const billingName = splitName(sameBilling ? account.shippingName ?? account.billingName : account.billingName ?? account.shippingName);
           const billingAddress = splitAddress(sameBilling ? account.shippingAddr : account.billingAddr);
           rows.add([
-            account.botProfileName, ...shippingName, resolveExportEmail(account, entry.retailer),
+            account.botProfileName, ...shippingName, raffleEmails.get(account.id) ?? resolveExportEmail(account, entry.retailer),
             account.shippingPhone ?? account.billingPhone ?? "", cardNumber, month, year, cvv,
             ...shippingAddress, account.shippingCity ?? "", formatState(account.shippingState), account.shippingZip ?? "", "US",
             ...billingName, ...billingAddress,
@@ -158,13 +191,13 @@ export async function GET(request: NextRequest) {
     } catch {
       return NextResponse.json({ error: "Unable to load Shikari profile payment details. Check the Google Sheets configuration." }, { status: 500 });
     }
-    if (rows.size === 0 && skippedProfiles.length > 0) {
+    if ((parsed.data.raffle || rows.size === 0) && skippedProfiles.length > 0) {
       return NextResponse.json({ error: skippedProfiles[0] }, { status: 400 });
     }
     return finishPullExport(request, authContext.discordId, "profiles", included, new NextResponse([header, ...rows].join("\r\n"), {
       headers: {
         "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": 'attachment; filename="shikari-profiles.csv"',
+        "Content-Disposition": `attachment; filename="shikari-${parsed.data.raffle ? "target-raffle-" : ""}profiles.csv"`,
         "Cache-Control": "no-store",
         "X-Export-Skipped-Count": String(skippedProfiles.length),
         "X-Export-Warning": skippedProfiles.length > 0

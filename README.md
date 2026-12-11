@@ -68,6 +68,21 @@ defaults. Discord API errors and rate limits do not trigger revocation. Cleanup
 removes account/profile/IMAP/card data and matching Google Sheets rows, including
 vaulted card data, while retaining the user tombstone and checkout/billing history.
 
+## Premium Admin Exports
+
+On the Admin page, enable **Premium users with eligible linked IMAP only** above
+the bot exports. The user and account counts, retailer choices, and account
+picker then show only eligible accounts. Select a retailer and use the existing
+bot downloads or Shikari/Valor split action as usual.
+
+Eligibility requires the owner's Discord Premium role and a linked IMAP library
+record. Accounts with no linked IMAP, an empty linked mailbox email, or linked
+mailbox `little.chud@icloud.com` (case-insensitive) are excluded. Explicit account
+selections are intersected with these rules server-side. This filter is opt-in;
+normal exports are unchanged. Premium checks use `DISCORD_GUILD_ID`,
+`PREMIUM_ROLE_ID`, and `DISCORD_BOT_TOKEN` and the existing two-minute role cache.
+Unconfirmed Premium status is never included.
+
 ## Shikari Exports
 
 The Admin page provides two Shikari downloads using the selected account and
@@ -84,6 +99,58 @@ passwords and must be handled securely.
 
 Run the focused export tests with `node --test apps/web/src/lib/shikari-export.test.cjs`.
 
+### Target raffle wins
+
+Users can check **Use for Target raffle wins** when adding or editing an account
+with a Target retailer login in either account workspace. It is unchecked by
+default, including for existing accounts. In the modular account editor, this
+checkbox is in the **Target** retailer overrides section of the **Linked setup** tab.
+
+The Admin page's **Target raffle wins** section lists only opted-in accounts with
+an enabled Target login (or a legacy Target account). Filter by user or search,
+select one or more account profiles, and enter a separate Target email for each.
+The downloaded Shikari CSV replaces only the export email; shipping, billing,
+and card details use the selected account's Target-specific setup, falling back
+to its defaults. Saved account information is not modified. Invalid or revoked
+selections and incomplete payment details reject the entire raffle export.
+These exports use the existing account-pull tracking and notification flow.
+The file contains full payment details and must be handled securely.
+
+Deploy the `20261201000000_add_target_raffle_enabled` Prisma migration and
+regenerate the database client before using this feature.
+
+## Amazon Accounts and Stellar Exports
+
+Amazon retailer logins require an email, password, and 2FA authenticator key.
+Region defaults to `USA`, account type defaults to `Personal` (or select `Business`),
+and CVV is optional. Passwords, authenticator keys, and CVVs are encrypted with
+`IMAP_ENCRYPTION_KEY` and never returned by account APIs. Blank secret fields keep
+saved values when editing; use **Remove saved CVV** to clear a CVV. Amazon does not
+require an IMAP inbox.
+
+In Admin, select Amazon and choose **Stellar > Accounts (.txt / .csv)**.
+The Amazon download is `stellar-amazon-accounts.csv`, semicolon-delimited with
+the header `email;password;region;authenticatorKey;accountType;cvv;loginIp;loginMethod`.
+Account types export as `personal` or `business`; CVVs retain leading zeros.
+Only enabled Amazon logins for the selected accounts are exported. Incomplete
+credentials or decryption errors fail the Amazon download rather than silently
+exporting unusable accounts. Other selected Stellar retailers retain their TXT
+downloads, including Costco's companion IMAP file.
+
+`loginMethod` is `request`. Set `AMAZON_STELLAR_LOGIN_IP` to the desired sample
+proxy value through deployment environment configuration; it exports blank when
+unset. Do not commit proxy credentials. Downloads contain plaintext secrets and
+must be handled securely.
+
+The Accounts CSV import/template also supports `region`, `authenticatorKey`,
+`accountType`, and `cvv` columns. Blank cells preserve saved values.
+
+Before deploying, run
+`pnpm --filter @chudaco/db exec dotenv -e ../../.env -- prisma migrate deploy`
+and rebuild the database package and services to install the Amazon retailer and
+login fields. Test with
+`pnpm --filter web exec node --test src/lib/amazon-retailer.test.cjs src/lib/modular-workspace.test.cjs src/lib/account-pulls.test.cjs src/lib/shikari-export.test.cjs`.
+
 ## Account Pulls
 
 Explicit retailer account, profile, and IMAP downloads from the Admin page record
@@ -98,7 +165,8 @@ pull DMs there. History does not contain credentials or payment details.
 
 Tracked exports use authenticated admin POST requests with an `X-Export-Action`
 UUID. Retries must reuse that UUID and the same filters. Automatic companion
-downloads also share `X-Export-Parts: 2`. GET exports remain read-only and uncached.
+downloads also share `X-Export-Parts` (2, or 3 for Amazon plus Costco). GET exports
+remain read-only and uncached.
 
 The existing ChudACO worker sends one summary DM per user per export action using
 `DISCORD_BOT_TOKEN` and the Accounts link from `AUTH_URL` or `NEXTAUTH_URL`. It polls

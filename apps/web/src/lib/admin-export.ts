@@ -1,12 +1,37 @@
+import { prisma } from "@chudaco/db";
 import type { NextRequest } from "next/server";
+import { isPremium } from "@/lib/premium";
 
-/** Optional `accountIds=a,b,c` filter shared by the admin export routes; empty means all accounts. */
-export function accountIdFilter(request: NextRequest): { id: { in: string[] } } | Record<string, never> {
+export async function accountIdFilter(request: NextRequest): Promise<{ id: { in: string[] } } | Record<string, never>> {
   const ids = Array.from(new Set(
     (request.nextUrl.searchParams.get("accountIds") ?? "")
       .split(",")
       .map((value) => value.trim())
       .filter(Boolean),
   ));
-  return ids.length ? { id: { in: ids } } : {};
+  if (request.nextUrl.searchParams.get("premiumOnly") !== "true") {
+    return ids.length ? { id: { in: ids } } : {};
+  }
+
+  const accounts = await prisma.acoAccount.findMany({
+    where: {
+      ...(ids.length ? { id: { in: ids } } : {}),
+      imapConfig: {
+        is: {
+          AND: [
+            { email: { not: "", mode: "insensitive" } },
+            { email: { not: "little.chud@icloud.com", mode: "insensitive" } },
+          ],
+        },
+      },
+    },
+    select: { id: true, user: { select: { discordId: true } } },
+  });
+  const premiumUsers = new Set<string>();
+  const discordIds = Array.from(new Set(accounts.map((account) => account.user.discordId)));
+  for (const discordId of discordIds) {
+    if (await isPremium(discordId)) premiumUsers.add(discordId);
+  }
+
+  return { id: { in: accounts.filter((account) => premiumUsers.has(account.user.discordId)).map((account) => account.id) } };
 }

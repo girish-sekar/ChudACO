@@ -23,6 +23,13 @@ function parseUsernameFromProfile(profile: string): string | null {
   return username.length > 0 ? username : null;
 }
 
+export function profileUsernameCandidate(profile: string): string | null {
+  const normalized = normalizeProfileName(profile);
+  if (/^chriss_\s*snails(?=$|[\s-])/i.test(normalized)) return "chriss_snails";
+  if (/^concord1389(?=$|[\s-])/i.test(normalized)) return "concord1389";
+  return parseUsernameFromProfile(normalized) ?? (normalized.split(/\s+/)[0] || null);
+}
+
 function parsePriceToNumber(raw: string): number | null {
   const cleaned = raw.replace(/[$,\s]/g, "");
   if (!cleaned) {

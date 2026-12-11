@@ -302,7 +302,8 @@ export default function DropSummaryDashboard() {
             <h2 className="font-heading text-xl font-semibold">Discord source reconciliation</h2>
             <p className="mt-1 text-sm text-[#9C9AAE]">
               When available, #success_dev is the source of truth for summary totals. Database-only successes are excluded;
-              Discord successes missing from the database are listed below.
+              Discord successes missing from the database are listed below. Reconciliation includes excluded accounts
+              and fallback assignments; summary totals do not.
             </p>
             {!data.reconciliation.configured ? (
               <p className="mt-3 text-sm text-[#605E72]">
@@ -357,8 +358,7 @@ export default function DropSummaryDashboard() {
                 </div>
                 {data.reconciliation.unpricedGapCount > 0 ? (
                   <p className="mt-3 text-sm text-[#FFCB3C]">
-                    {data.reconciliation.unpricedGapCount} Discord success(es) had no price; they are included in
-                    checkout and item counts, but excluded from dollar totals.
+                    {data.reconciliation.unpricedGapCount} Discord success(es) in the reconciliation had no price.
                   </p>
                 ) : null}
 

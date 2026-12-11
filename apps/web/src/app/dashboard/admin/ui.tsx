@@ -3,6 +3,8 @@
 import { FormEvent, useMemo, useState } from "react";
 import { Download } from "lucide-react";
 import useSWR from "swr";
+import { TargetRaffleExport } from "./target-raffle-export";
+import { stellarAccountExportFiles } from "@/lib/stellar-export";
 import {
   fetchJson,
   formatDate,
@@ -24,6 +26,8 @@ type PendingBillingResponse = {
 
 type RetailerOptionsResponse = {
   data: Array<{
+    userId: string;
+    username: string;
     retailer?: string;
     acoRetailer?: string;
     acoRetailerLogins?: string[];
@@ -81,8 +85,10 @@ export default function AdminDashboard() {
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [selectedRetailers, setSelectedRetailers] = useState<string[]>([]);
   const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
+  const [premiumOnly, setPremiumOnly] = useState(false);
   const [accountSearch, setAccountSearch] = useState("");
   const [exportingCategory, setExportingCategory] = useState<"hayha" | "stellar" | "valor" | "valor-imap" | "shikari-accounts" | "shikari-imap" | "shikari-profiles" | null>(null);
+  const [splitting, setSplitting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [pricingForm, setPricingForm] = useState<PricingRuleFormState>(defaultPricingRuleForm);
   const [pricingStatus, setPricingStatus] = useState<string | null>(null);
@@ -121,9 +127,15 @@ export default function AdminDashboard() {
     mutate: mutatePending,
   } = useSWR<PendingBillingResponse>("/api/admin/billing/pending", fetchJson);
 
-  const { data: retailerOptionsData } = useSWR<RetailerOptionsResponse>(
-    "/api/admin/export?format=json",
+  const { data: retailerOptionsData, error: retailerOptionsError, isLoading: loadingExportAccounts } = useSWR<RetailerOptionsResponse>(
+    `/api/admin/export?format=json${premiumOnly ? "&premiumOnly=true" : ""}`,
     fetchJson,
+  );
+  const matchingUsers = Array.from(new Map(
+    (retailerOptionsData?.data ?? []).map((row) => [row.userId, row.username]),
+  ).values());
+  const exportScopeUnavailable = premiumOnly && (
+    loadingExportAccounts || !!retailerOptionsError || !retailerOptionsData?.data.length
   );
 
   const {
@@ -158,14 +170,14 @@ export default function AdminDashboard() {
   const accountOptions = useMemo(
     () =>
       (retailerOptionsData?.data ?? [])
-        .map((row) => ({ id: row.acoAccountId, name: row.acoBotProfileName, label: row.acoLabel }))
+        .map((row) => ({ id: row.acoAccountId, name: row.acoBotProfileName, label: row.acoLabel, username: row.username }))
         .sort((a, b) => (a.id < b.id ? 1 : -1)),
     [retailerOptionsData],
   );
   const visibleAccountOptions = useMemo(() => {
     const query = accountSearch.trim().toLowerCase();
     return query
-      ? accountOptions.filter((option) => `${option.name} ${option.label}`.toLowerCase().includes(query))
+      ? accountOptions.filter((option) => `${option.name} ${option.label} ${option.username}`.toLowerCase().includes(query))
       : accountOptions;
   }, [accountOptions, accountSearch]);
 
@@ -177,6 +189,7 @@ export default function AdminDashboard() {
 
   function withAccountFilter(params: URLSearchParams): URLSearchParams {
     if (selectedAccountIds.length > 0) params.set("accountIds", selectedAccountIds.join(","));
+    if (premiumOnly) params.set("premiumOnly", "true");
     return params;
   }
 
@@ -220,7 +233,10 @@ export default function AdminDashboard() {
 
   async function exportAccountsTxt(category: "hayha" | "stellar" | "valor", mode?: "default" | "imap") {
     const actionId = crypto.randomUUID();
-    const hasCompanion = category === "stellar" && selectedRetailers.some((retailer) => retailer.trim().toLowerCase() === "costco");
+    const files = category === "stellar" ? stellarAccountExportFiles(selectedRetailers) : [{
+      filename: category === "hayha" ? "hayha-accounts.txt" : mode === "imap" ? "valor-imap.txt" : "valor-accounts.txt",
+      mode: mode ?? "default",
+    }];
     setExportingCategory(category === "valor" && mode === "imap" ? "valor-imap" : category);
     setExportError(null);
 
@@ -230,7 +246,7 @@ export default function AdminDashboard() {
       return;
     }
 
-    const downloadFile = async (filename: string, mode?: "default" | "imap") => {
+    const downloadFile = async (filename: string, mode: "default" | "imap" | "amazon") => {
       const params = new URLSearchParams();
       params.set("category", category);
       if (mode) {
@@ -244,7 +260,7 @@ export default function AdminDashboard() {
       const response = await fetch(`/api/admin/export/accounts-txt?${params.toString()}`, {
         credentials: "include",
         method: "POST",
-        headers: { "X-Export-Action": actionId, "X-Export-Parts": hasCompanion ? "2" : "1" },
+        headers: { "X-Export-Action": actionId, "X-Export-Parts": String(files.length) },
       });
 
       if (!response.ok) {
@@ -269,26 +285,9 @@ export default function AdminDashboard() {
     };
 
     try {
-      const needsSeparateCostcoImapExport =
-        category === "stellar" &&
-        selectedRetailers.some((retailer) => retailer.trim().toLowerCase() === "costco");
-
-      if (needsSeparateCostcoImapExport) {
-        await downloadFile("stellar-accounts.txt", "default");
-        await downloadFile("stellar-costco-imap.txt", "imap");
-        return;
+      for (const file of files) {
+        await downloadFile(file.filename, file.mode);
       }
-
-      await downloadFile(
-        category === "valor" && mode === "imap"
-          ? "valor-imap.txt"
-          : category === "hayha"
-          ? "hayha-accounts.txt"
-          : category === "stellar"
-            ? "stellar-accounts.txt"
-            : "valor-accounts.txt",
-        mode,
-      );
     } catch (error) {
       setExportError(error instanceof Error ? error.message : "Export failed");
     } finally {
@@ -332,6 +331,43 @@ export default function AdminDashboard() {
       setExportError(error instanceof Error ? error.message : "Shikari export failed.");
     } finally {
       setExportingCategory(null);
+    }
+  }
+
+  async function splitRetailerExports() {
+    if (selectedRetailers.length === 0) {
+      setExportError("Select at least one retailer before splitting exports.");
+      return;
+    }
+
+    setSplitting(true);
+    setExportError(null);
+    try {
+      const params = withAccountFilter(new URLSearchParams({ retailers: selectedRetailers.join(",") }));
+      const response = await fetch(`/api/admin/export/split?${params.toString()}`, {
+        credentials: "include",
+        method: "POST",
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null) as { error?: string; detail?: string } | null;
+        throw new Error(payload?.detail
+          ? `${payload.error ?? "Split export failed"}: ${payload.detail}`
+          : payload?.error ?? "Split export failed.");
+      }
+
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "valor-shikari-split.zip";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : "Split export failed.");
+    } finally {
+      setSplitting(false);
     }
   }
 
@@ -566,6 +602,19 @@ export default function AdminDashboard() {
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2 self-start">
           <a
+            href="/dashboard/admin/account-workspace"
+            className="inline-flex items-center justify-center gap-2 rounded-md border border-[#2C2D3A] px-3 py-2 text-sm text-[#9C9AAE] hover:text-[#F2F1F6]"
+          >
+            Account linking board
+          </a>
+          <a
+            href="/api/admin/aco-batch-template"
+            className="inline-flex items-center justify-center gap-2 rounded-md border border-[#2C2D3A] px-3 py-2 text-sm text-[#9C9AAE] hover:text-[#F2F1F6]"
+          >
+            <Download size={16} aria-hidden="true" className="shrink-0" />
+            Linking workbook template
+          </a>
+          <a
             href="/dashboard/admin/email-export"
             className="inline-flex items-center justify-center gap-2 rounded-md border border-[#2C2D3A] px-3 py-2 text-sm text-[#9C9AAE] hover:text-[#F2F1F6]"
           >
@@ -580,6 +629,7 @@ export default function AdminDashboard() {
           <button
             type="button"
             onClick={exportCsv}
+            disabled={exportScopeUnavailable}
             className="inline-flex items-center justify-center gap-2 rounded-md border border-[#2C2D3A] px-3 py-2 text-sm text-[#9C9AAE] hover:text-[#F2F1F6]"
           >
             <Download size={16} aria-hidden="true" className="shrink-0" />
@@ -588,7 +638,39 @@ export default function AdminDashboard() {
         </div>
       </header>
 
-      <section aria-label="Bot provider exports" className="grid min-w-0 grid-cols-1 gap-6 border-y border-[#2C2D3A] py-4 sm:grid-cols-2 xl:grid-cols-4">
+      <TargetRaffleExport />
+
+      <section aria-label="Export user filter" className="space-y-3 border-t border-[#2C2D3A] pt-4">
+        <label className="flex items-center gap-2 text-sm text-[#F2F1F6]">
+          <input
+            type="checkbox"
+            aria-label="Premium users with eligible linked IMAP only"
+            checked={premiumOnly}
+            disabled={splitting || exportingCategory !== null}
+            onChange={(event) => {
+              setPremiumOnly(event.target.checked);
+              setSelectedAccountIds([]);
+              setSelectedRetailers([]);
+              setExportError(null);
+            }}
+          />
+          Premium users with eligible linked IMAP only
+        </label>
+        {premiumOnly ? (
+          <div className="space-y-2 text-sm text-[#9C9AAE]" aria-live="polite">
+            {loadingExportAccounts ? <p>Checking Premium roles...</p> : retailerOptionsError ? (
+              <p role="alert" className="text-[#FF5D5D]">Unable to load Premium export accounts. Retry before exporting.</p>
+            ) : (
+              <>
+                <p>{matchingUsers.length} Premium users · {retailerOptionsData?.data.length ?? 0} eligible accounts</p>
+                {matchingUsers.length > 0 ? <p className="break-words text-xs">{matchingUsers.join(", ")}</p> : <p>No eligible accounts found.</p>}
+              </>
+            )}
+          </div>
+        ) : null}
+      </section>
+
+      <fieldset disabled={exportScopeUnavailable} aria-label="Bot provider exports" className="grid min-w-0 grid-cols-1 gap-6 border-y border-[#2C2D3A] py-4 disabled:opacity-50 sm:grid-cols-2 xl:grid-cols-4">
         <fieldset className="min-w-0">
           <legend className="mb-3 text-sm font-semibold text-[#F2F1F6]">Hayha</legend>
           <div className="flex flex-wrap gap-2">
@@ -617,12 +699,12 @@ export default function AdminDashboard() {
           <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            aria-label="Export Stellar accounts as TXT"
+            aria-label="Export Stellar accounts as TXT or Amazon CSV"
             onClick={() => void exportAccountsTxt("stellar")}
             disabled={exportingCategory !== null}
             className="rounded-md bg-[#2F5BFF] px-3 py-2 text-sm font-medium text-[#F2F1F6] disabled:opacity-60"
           >
-            {exportingCategory === "stellar" ? "Exporting..." : "Accounts (.txt)"}
+            {exportingCategory === "stellar" ? "Exporting..." : "Accounts (.txt / .csv)"}
           </button>
           <button
             type="button"
@@ -706,10 +788,10 @@ export default function AdminDashboard() {
           </button>
           </div>
         </fieldset>
-      </section>
+      </fieldset>
 
       <section className="rounded-xl border border-[#2C2D3A] bg-[#18181F] p-4">
-        <p className="text-sm text-[#9C9AAE]">Retailer filter (TXT and Shikari exports)</p>
+        <p className="text-sm text-[#9C9AAE]">Retailer filter (account, profile, and IMAP exports)</p>
         <div className="mt-3 flex flex-wrap gap-2">
           {retailerOptions.length === 0 ? (
             <p className="text-xs text-[#605E72]">No retailers found yet.</p>
@@ -735,9 +817,21 @@ export default function AdminDashboard() {
         </div>
         <p className="mt-2 text-xs text-[#605E72]">
           {selectedRetailers.length === 0
-            ? "No retailer selected: select one or more retailers to enable a Valor export."
+            ? "No retailer selected: select one or more retailers to enable split exports."
             : `Selected retailers: ${selectedRetailers.join(", ")}`}
         </p>
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => void splitRetailerExports()}
+            disabled={exportScopeUnavailable || splitting || exportingCategory !== null || selectedRetailers.length === 0}
+            className="inline-flex items-center gap-2 rounded-md bg-[#2F5BFF] px-3 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Download size={16} aria-hidden="true" className="shrink-0" />
+            {splitting ? "Splitting..." : "Split for Shikari / Valor"}
+          </button>
+          <span className="text-xs text-[#605E72]">Odd account counts go to Shikari; users are split independently.</span>
+        </div>
 
         <p className="mt-4 text-sm text-[#9C9AAE]">Account filter (applies to all exports)</p>
         <details className="group relative mt-2 max-w-xl">
@@ -755,7 +849,7 @@ export default function AdminDashboard() {
                 type="search"
                 value={accountSearch}
                 onChange={(event) => setAccountSearch(event.target.value)}
-                placeholder="Search by profile name or label"
+                placeholder="Search by user, profile name or label"
                 className="min-w-0 flex-1 rounded-md border border-[#2C2D3A] bg-[#101014] px-3 py-2 text-sm text-[#F2F1F6]"
               />
               <button
@@ -781,6 +875,7 @@ export default function AdminDashboard() {
                       />
                       <span>{option.name}</span>
                       <span className="text-xs text-[#605E72]">{option.label}</span>
+                      <span className="text-xs text-[#9C9AAE]">{option.username}</span>
                     </label>
                   </li>
                 ))

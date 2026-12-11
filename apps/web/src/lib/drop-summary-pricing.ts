@@ -1,4 +1,4 @@
-import { ascendedHeroesTechStickerUnitPrice, knownTargetProductUnitPrice } from "./known-item-pricing";
+import { ascendedHeroesTechStickerUnitPrice, knownItemUnitPrice } from "./known-item-pricing";
 
 export type DropSummaryPricingRule = {
   category: string;
@@ -24,6 +24,15 @@ function normalizeTerms(value: string): string[] {
     .split(/\s+/)
     .filter(Boolean)
     .map((term) => (term.length > 3 && term.endsWith("s") ? term.slice(0, -1) : term));
+}
+
+function knownDropSummaryUnitPrice(item: string, retailer: string): number | null {
+  const terms = new Set(normalizeTerms(item));
+  if (retailer.toLowerCase().includes("target") &&
+      ["30th", "celebration", "upc", "night"].every((term) => terms.has(term))) {
+    return knownItemUnitPrice("1012850570");
+  }
+  return knownItemUnitPrice(item);
 }
 
 function matchesCategory(category: string, item: string, retailer: string): boolean {
@@ -69,9 +78,9 @@ export function resolveDropSummaryPrice(
   retailer: string,
   rules: DropSummaryPricingRule[],
 ): number | null {
-  const knownTargetPrice = knownTargetProductUnitPrice(item);
-  if (knownTargetPrice !== null) {
-    return knownTargetPrice;
+  const knownUnitPrice = knownDropSummaryUnitPrice(item, retailer);
+  if (knownUnitPrice !== null) {
+    return knownUnitPrice;
   }
   if (is30thCelebrationBoosterBundle(item)) {
     return 31.99;
@@ -103,9 +112,9 @@ export function resolveDropSummaryOrderPrice(
   rules: DropSummaryPricingRule[],
   reportedPrice?: number | null,
 ): number | null {
-  const knownTargetPrice = knownTargetProductUnitPrice(item);
-  if (knownTargetPrice !== null) {
-    return knownTargetPrice * quantity;
+  const knownUnitPrice = knownDropSummaryUnitPrice(item, retailer);
+  if (knownUnitPrice !== null) {
+    return knownUnitPrice * quantity;
   }
   if (is30thCelebrationBoosterBundle(item)) {
     return 31.99 * quantity;

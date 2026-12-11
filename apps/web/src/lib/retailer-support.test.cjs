@@ -19,8 +19,11 @@ function loadModule(file, dependencies = {}) {
   return exports;
 }
 
-test("Mattel is available in the fallback retailer list", () => {
-  assert.ok(loadModule("dashboard.ts").DEFAULT_RETAILERS.includes("Mattel"));
+test("Mattel, Menards, and US Mint are available in the fallback retailer list", () => {
+  const retailers = loadModule("dashboard.ts").DEFAULT_RETAILERS;
+  assert.ok(retailers.includes("Mattel"));
+  assert.ok(retailers.includes("Menards"));
+  assert.ok(retailers.includes("US Mint"));
 });
 
 test("Valor exports a Mattel profile using its login email without IMAP or a login password", async () => {

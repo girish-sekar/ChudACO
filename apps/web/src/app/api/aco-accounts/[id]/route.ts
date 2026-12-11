@@ -6,6 +6,7 @@ import { encryptImapPassword } from "@/lib/crypto";
 import { deleteGoogleSheetRowsForAccount } from "@/lib/google-sheets-relay";
 import { upsertGoogleSheetShippingFields } from "@/lib/google-sheets-relay";
 import { linkClassicAccountToLibrary } from "@/lib/aco-library";
+import { AmazonLoginValidationError, prepareRetailerLogin, retailerLoginSchema, retailerLoginSelect, sanitizeRetailerLogin, type StoredRetailerLogin } from "@/lib/retailer-login";
 import {
   countPokemonCenterProfiles,
   getPokemonCenterCapacity,
@@ -26,16 +27,12 @@ const updateAcoAccountSchema = z.object({
   email: z.string().trim().email().nullable().optional(),
   emailProvider: z.string().trim().max(120).nullable().optional(),
   onlyOneCheckout: z.boolean().optional(),
+  targetRaffleEnabled: z.boolean().optional(),
   billingSameAsShipping: z.boolean().optional(),
   loginEmail: z.string().trim().email(),
   retailerLogins: z
     .array(
-      z.object({
-        retailer: z.string().trim().min(1),
-        loginEmail: z.string().trim().email(),
-        loginPassword: z.string().optional(),
-        enabled: z.boolean().optional(),
-      }),
+      retailerLoginSchema,
     )
     .min(1)
     .optional(),
@@ -69,6 +66,7 @@ function sanitizeAcoAccount(account: {
   email: string | null;
   emailProvider: string | null;
   onlyOneCheckout: boolean;
+  targetRaffleEnabled: boolean;
   loginEmail: string | null;
   shippingName: string | null;
   shippingPhone: string | null;
@@ -88,12 +86,7 @@ function sanitizeAcoAccount(account: {
   imapPort: number;
   imapSecurity: string;
   lastSyncAt: Date | null;
-  retailerLogins: {
-    id: string;
-    retailer: string;
-    loginEmail: string;
-    enabled: boolean;
-  }[];
+  retailerLogins: (StoredRetailerLogin & { id: string })[];
 }) {
   return {
     id: account.id,
@@ -105,6 +98,7 @@ function sanitizeAcoAccount(account: {
     email: account.email,
     emailProvider: account.emailProvider,
     onlyOneCheckout: account.onlyOneCheckout,
+    targetRaffleEnabled: account.targetRaffleEnabled,
     loginEmail: account.loginEmail,
     shippingName: account.shippingName,
     shippingPhone: account.shippingPhone,
@@ -124,7 +118,7 @@ function sanitizeAcoAccount(account: {
     imapPort: account.imapPort,
     imapSecurity: account.imapSecurity,
     lastSyncAt: account.lastSyncAt,
-    retailerLogins: account.retailerLogins,
+    retailerLogins: account.retailerLogins.map(sanitizeRetailerLogin),
   };
 }
 
@@ -152,11 +146,18 @@ async function handleUpdate(request: Request, context: RouteParams) {
 
   const existing = await prisma.acoAccount.findFirst({
     where: { id: context.params.id, userId: authContext.userId },
-    select: { id: true, retailerLogins: { select: { retailer: true } } },
+    select: { id: true, targetRaffleEnabled: true, retailerLogins: { select: { retailer: true } } },
   });
 
   if (!existing) {
     return NextResponse.json({ error: "Account not found" }, { status: 404 });
+  }
+
+  const hasTarget = (parsed.data.retailerLogins ?? (existing.retailerLogins.length
+    ? existing.retailerLogins : [{ retailer: parsed.data.retailer }]))
+    .some((login) => login.retailer.toLowerCase() === "target");
+  if (parsed.data.targetRaffleEnabled && !hasTarget) {
+    return NextResponse.json({ error: "Add a Target retailer login before enabling raffle use." }, { status: 400 });
   }
 
   const nextData: {
@@ -165,6 +166,7 @@ async function handleUpdate(request: Request, context: RouteParams) {
     email: string | null;
     emailProvider: string | null;
     onlyOneCheckout: boolean;
+    targetRaffleEnabled: boolean;
     loginEmail: string;
     shippingName: string | null;
     shippingPhone: string | null;
@@ -194,6 +196,7 @@ async function handleUpdate(request: Request, context: RouteParams) {
     email: parsed.data.email ?? null,
     emailProvider: parsed.data.emailProvider ?? null,
     onlyOneCheckout: parsed.data.onlyOneCheckout ?? true,
+    targetRaffleEnabled: hasTarget && (parsed.data.targetRaffleEnabled ?? existing.targetRaffleEnabled),
     loginEmail: parsed.data.loginEmail,
     shippingName: parsed.data.shippingName ?? null,
     shippingPhone: parsed.data.shippingPhone ?? null,
@@ -228,37 +231,32 @@ async function handleUpdate(request: Request, context: RouteParams) {
   let account;
 
   if (parsed.data.retailerLogins && parsed.data.retailerLogins.length > 0) {
+    const requestedLogins = parsed.data.retailerLogins;
     const existingLogins = await prisma.acoRetailerLogin.findMany({
       where: { acoAccountId: context.params.id },
       orderBy: { createdAt: "asc" },
     });
 
-    const mergedRetailerLogins = parsed.data.retailerLogins.map((entry, index) => {
-        // Try matching existing login by retailer first, or fallback to index
+    let mergedRetailerLogins;
+    try {
+      mergedRetailerLogins = requestedLogins.map((entry, index) => {
         const existing =
+          existingLogins.find((login) => login.id === entry.id && login.retailer.toLowerCase() === entry.retailer.toLowerCase()) ??
           existingLogins.find(
             (el) => el.retailer.toLowerCase() === entry.retailer.toLowerCase() && el.loginEmail.toLowerCase() === entry.loginEmail.toLowerCase()
           ) ??
-          existingLogins.find((el) => el.retailer.toLowerCase() === entry.retailer.toLowerCase()) ??
-          existingLogins[index];
-
-        let encryptedLoginPassword = existing?.encryptedLoginPassword;
-        let loginPasswordIv = existing?.loginPasswordIv;
-
-        if (entry.loginPassword && entry.loginPassword.trim().length > 0) {
-          const encrypted = encryptImapPassword(entry.loginPassword);
-          encryptedLoginPassword = encrypted.encryptedPassword;
-          loginPasswordIv = encrypted.encryptionIv;
-        }
-
-        return {
-          retailer: entry.retailer,
-          loginEmail: entry.loginEmail,
-          encryptedLoginPassword,
-          loginPasswordIv,
-          enabled: entry.enabled ?? existing?.enabled ?? true,
-        };
-    });
+          (requestedLogins.filter((login) => login.retailer.toLowerCase() === entry.retailer.toLowerCase()).length === 1
+            ? existingLogins.find((el) => el.retailer.toLowerCase() === entry.retailer.toLowerCase()) : undefined) ??
+          (entry.retailer.toLowerCase() !== "amazon" && existingLogins[index]?.retailer.toLowerCase() !== "amazon"
+            ? existingLogins[index] : undefined);
+        return prepareRetailerLogin(entry, existing);
+      });
+    } catch (error) {
+      if (error instanceof AmazonLoginValidationError) {
+        return NextResponse.json({ error: error.message }, { status: 400 });
+      }
+      throw error;
+    }
 
     const primary = mergedRetailerLogins[0];
     const requestedPokemonCenterProfiles = mergedRetailerLogins.filter((login) =>
@@ -283,12 +281,8 @@ async function handleUpdate(request: Request, context: RouteParams) {
         await tx.acoRetailerLogin.deleteMany({ where: { acoAccountId: context.params.id } });
         await tx.acoRetailerLogin.createMany({
           data: mergedRetailerLogins.map((entry) => ({
+            ...entry,
             acoAccountId: context.params.id,
-            retailer: entry.retailer,
-            loginEmail: entry.loginEmail,
-            encryptedLoginPassword: entry.encryptedLoginPassword,
-            loginPasswordIv: entry.loginPasswordIv,
-            enabled: entry.enabled,
           })),
         });
 
@@ -305,6 +299,7 @@ async function handleUpdate(request: Request, context: RouteParams) {
           email: true,
           emailProvider: true,
           onlyOneCheckout: true,
+          targetRaffleEnabled: true,
           loginEmail: true,
           shippingName: true,
           shippingPhone: true,
@@ -325,12 +320,7 @@ async function handleUpdate(request: Request, context: RouteParams) {
           imapSecurity: true,
           lastSyncAt: true,
           retailerLogins: {
-            select: {
-              id: true,
-              retailer: true,
-              loginEmail: true,
-              enabled: true,
-            },
+            select: retailerLoginSelect,
             orderBy: { retailer: "asc" },
           },
         },
@@ -376,6 +366,7 @@ async function handleUpdate(request: Request, context: RouteParams) {
         email: true,
         emailProvider: true,
         onlyOneCheckout: true,
+        targetRaffleEnabled: true,
         loginEmail: true,
         shippingName: true,
         shippingPhone: true,
@@ -397,12 +388,7 @@ async function handleUpdate(request: Request, context: RouteParams) {
         encryptedPassword: true,
         lastSyncAt: true,
         retailerLogins: {
-          select: {
-            id: true,
-            retailer: true,
-            loginEmail: true,
-            enabled: true,
-          },
+          select: retailerLoginSelect,
           orderBy: { retailer: "asc" },
         },
           },

@@ -119,6 +119,7 @@ model AcoAccount {
   email             String?
   emailProvider     String?
   onlyOneCheckout   Boolean   @default(true)
+  targetRaffleEnabled Boolean @default(false)
   shippingName      String?
   shippingPhone     String?
   shippingAddr      String?
@@ -278,6 +279,12 @@ model AcoRetailerLogin {
   loginEmail           String
   encryptedLoginPassword String?
   loginPasswordIv      String?
+  region               String     @default("USA")
+  accountType          String     @default("personal")
+  encryptedAuthenticatorKey String?
+  authenticatorKeyIv   String?
+  encryptedCvv         String?
+  cvvIv                String?
   enabled              Boolean    @default(true)
   createdAt            DateTime   @default(now())
   updatedAt            DateTime   @updatedAt

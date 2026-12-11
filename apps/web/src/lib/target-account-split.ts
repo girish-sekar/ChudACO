@@ -19,9 +19,10 @@ export function splitTargetAccountsByOwner<T extends TargetAccountForSplit>(acco
     ownerAccounts.sort((first, second) =>
       first.accountNumber - second.accountNumber || first.id.localeCompare(second.id),
     );
-    const valorCount = Math.ceil(ownerAccounts.length / 2);
+    const valorCount = Math.floor(ownerAccounts.length / 2);
+    const shikariCount = ownerAccounts.length - valorCount;
     valor.push(...ownerAccounts.slice(0, valorCount));
-    shikari.push(...ownerAccounts.slice(valorCount));
+    shikari.push(...ownerAccounts.slice(valorCount, valorCount + shikariCount));
   }
 
   return { valor, shikari };
@@ -42,11 +43,9 @@ export function splitTargetProfilesByOwner<T extends TargetAccountForSplit>(acco
     ownerAccounts.sort((first, second) =>
       first.accountNumber - second.accountNumber || first.id.localeCompare(second.id),
     );
-    const valorCount = ownerAccounts.length <= 5
-      ? ownerAccounts.length
-      : 5 + Math.ceil((ownerAccounts.length - 5) / 2);
-    valor.push(...ownerAccounts.slice(0, valorCount));
-    shikari.push(...ownerAccounts.slice(valorCount));
+    const shikariCount = Math.ceil(ownerAccounts.length / 2);
+    shikari.push(...ownerAccounts.slice(0, shikariCount));
+    valor.push(...ownerAccounts.slice(shikariCount));
   }
 
   return { valor, shikari };

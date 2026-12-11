@@ -9,6 +9,7 @@ export type ProfileAddress = {
   city: string;
   state: string;
   zip: string;
+  country?: string;
 };
 
 export type ConvertibleProfile = {
@@ -168,6 +169,8 @@ type ValorAddress = {
   city?: string;
   state?: string;
   zipCode?: string;
+  countryName?: string;
+  countryCode?: string;
 };
 
 type ValorProfile = {
@@ -189,6 +192,7 @@ function valorAddress(address: ValorAddress | undefined): ProfileAddress {
     city: (address?.city ?? "").trim(),
     state: (address?.state ?? "").trim(),
     zip: (address?.zipCode ?? "").trim(),
+    country: (address?.countryCode ?? address?.countryName ?? "US").trim(),
   };
 }
 
@@ -259,6 +263,7 @@ export function parseShikariProfiles(text: string): ConvertibleProfile[] {
       city: cell(row, "shipping_city"),
       state: cell(row, "shipping_state"),
       zip: cell(row, "shipping_zip_code"),
+      country: cell(row, "shipping_country") || "US",
     };
     const billing: ProfileAddress = {
       firstName: cell(row, "billing_first_name"),
@@ -268,6 +273,7 @@ export function parseShikariProfiles(text: string): ConvertibleProfile[] {
       city: cell(row, "billing_city"),
       state: cell(row, "billing_state"),
       zip: cell(row, "billing_zip_code"),
+      country: cell(row, "billing_country") || "US",
     };
     const sameBilling =
       shipping.firstName === billing.firstName &&
@@ -356,9 +362,9 @@ function toShikariCsv(profiles: ConvertibleProfile[], issues: string[]): string 
         profile.name, profile.shipping.firstName, profile.shipping.lastName, profile.email, profile.phone,
         profile.cardNumber, month, profile.cardYear, profile.cardCvv,
         profile.shipping.line1, profile.shipping.line2, profile.shipping.city,
-        stateCode(profile.shipping.state), profile.shipping.zip, "US",
+        stateCode(profile.shipping.state), profile.shipping.zip, profile.shipping.country || "US",
         billing.firstName, billing.lastName, billing.line1, billing.line2, billing.city,
-        stateCode(billing.state), billing.zip, "US",
+        stateCode(billing.state), billing.zip, billing.country || "US",
       ].map(csvField).join(","),
     );
   }
@@ -389,8 +395,8 @@ function toValorJson(profiles: ConvertibleProfile[], issues: string[]): string {
       addressLine1: source.line1,
       addressLine2: source.line2,
       city: source.city,
-      countryName: "United States",
-      countryCode: "US",
+      countryName: /^(us|usa|united states)$/i.test(source.country ?? "US") ? "United States" : source.country,
+      countryCode: /^(us|usa|united states)$/i.test(source.country ?? "US") ? "US" : source.country?.length === 2 ? source.country.toUpperCase() : "",
       state: stateName(source.state),
       zipCode: source.zip,
     });
@@ -436,7 +442,7 @@ function toPolarJson(profiles: ConvertibleProfile[], issues: string[]): string {
       line3: "",
       postCode: source.zip,
       city: source.city,
-      country: "United States",
+      country: /^(us|usa|united states)$/i.test(source.country ?? "US") ? "United States" : source.country,
       state: stateName(source.state),
     });
     converted.push({

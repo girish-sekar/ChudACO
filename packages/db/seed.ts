@@ -54,6 +54,9 @@ async function main() {
       { name: "Bandai", isActive: true, sortOrder: 5 },
       { name: "Valor", isActive: true, sortOrder: 6 },
       { name: "Mattel", isActive: true, sortOrder: 7 },
+      { name: "Amazon", isActive: true, sortOrder: 8 },
+      { name: "Menards", isActive: true, sortOrder: 9 },
+      { name: "US Mint", isActive: true, sortOrder: 10 },
     ],
   });
 

@@ -5,6 +5,7 @@ import { getAuthenticatedContext } from "@/lib/api-auth";
 import { encryptImapPassword } from "@/lib/crypto";
 import { upsertGoogleSheetShippingFields } from "@/lib/google-sheets-relay";
 import { linkClassicAccountToLibrary } from "@/lib/aco-library";
+import { AmazonLoginValidationError, prepareRetailerLogin, retailerLoginSchema, retailerLoginSelect, sanitizeRetailerLogin, type StoredRetailerLogin } from "@/lib/retailer-login";
 import {
   countPokemonCenterProfiles,
   getPokemonCenterCapacity,
@@ -18,16 +19,12 @@ const createAcoAccountSchema = z.object({
   email: z.string().trim().email().nullable().optional(),
   emailProvider: z.string().trim().max(120).nullable().optional(),
   onlyOneCheckout: z.boolean().optional(),
+  targetRaffleEnabled: z.boolean().optional(),
   billingSameAsShipping: z.boolean().optional(),
   loginEmail: z.string().trim().email(),
   retailerLogins: z
     .array(
-      z.object({
-        retailer: z.string().trim().min(1),
-        loginEmail: z.string().trim().email(),
-        loginPassword: z.string().optional(),
-        enabled: z.boolean().optional(),
-      }),
+      retailerLoginSchema,
     )
     .min(1)
     .optional(),
@@ -60,6 +57,7 @@ type SanitizedAcoAccount = {
   email: string | null;
   emailProvider: string | null;
   onlyOneCheckout: boolean;
+  targetRaffleEnabled: boolean;
   loginEmail: string | null;
   shippingName: string | null;
   shippingPhone: string | null;
@@ -83,12 +81,7 @@ type SanitizedAcoAccount = {
   profileId: string | null;
   imapConfigId: string | null;
   cardId: string | null;
-  retailerLogins: {
-    id: string;
-    retailer: string;
-    loginEmail: string;
-    enabled: boolean;
-  }[];
+  retailerLogins: ReturnType<typeof sanitizeRetailerLogin>[];
   retailerCards?: {
     id: string;
     retailer: string;
@@ -120,6 +113,7 @@ function sanitizeAcoAccount(account: {
   email: string | null;
   emailProvider: string | null;
   onlyOneCheckout: boolean;
+  targetRaffleEnabled: boolean;
   loginEmail: string | null;
   shippingName: string | null;
   shippingPhone: string | null;
@@ -144,12 +138,7 @@ function sanitizeAcoAccount(account: {
   profileId?: string | null;
   imapConfigId?: string | null;
   cardId?: string | null;
-  retailerLogins: {
-    id: string;
-    retailer: string;
-    loginEmail: string;
-    enabled: boolean;
-  }[];
+  retailerLogins: (StoredRetailerLogin & { id: string })[];
   retailerCards?: {
     id: string;
     retailer: string;
@@ -173,6 +162,7 @@ function sanitizeAcoAccount(account: {
     email: account.email,
     emailProvider: account.emailProvider,
     onlyOneCheckout: account.onlyOneCheckout,
+    targetRaffleEnabled: account.targetRaffleEnabled,
     loginEmail: account.loginEmail,
     shippingName: account.shippingName,
     shippingPhone: account.shippingPhone,
@@ -196,7 +186,7 @@ function sanitizeAcoAccount(account: {
     profileId: account.profileId ?? null,
     imapConfigId: account.imapConfigId ?? null,
     cardId: account.cardId ?? null,
-    retailerLogins: account.retailerLogins,
+    retailerLogins: account.retailerLogins.map(sanitizeRetailerLogin),
     retailerCards: account.retailerCards?.map((card) => ({
       id: card.id,
       retailer: card.retailer,
@@ -230,6 +220,7 @@ export async function GET() {
       email: true,
       emailProvider: true,
       onlyOneCheckout: true,
+      targetRaffleEnabled: true,
       loginEmail: true,
       shippingName: true,
       shippingPhone: true,
@@ -255,12 +246,7 @@ export async function GET() {
       imapConfigId: true,
       cardId: true,
       retailerLogins: {
-        select: {
-          id: true,
-          retailer: true,
-          loginEmail: true,
-          enabled: true,
-        },
+        select: retailerLoginSelect,
         orderBy: { retailer: "asc" },
       },
       retailerCards: {
@@ -325,20 +311,20 @@ export async function POST(request: Request) {
           },
         ];
 
-  const encryptedRetailerLogins = payloadRetailerLogins.map((entry) => {
-    const hasPassword = Boolean(entry.loginPassword && entry.loginPassword.trim().length > 0);
-    const encrypted = hasPassword ? encryptImapPassword(entry.loginPassword as string) : null;
-
-    return {
-      retailer: entry.retailer,
-      loginEmail: entry.loginEmail,
-      encryptedLoginPassword: encrypted?.encryptedPassword ?? null,
-      loginPasswordIv: encrypted?.encryptionIv ?? null,
-      enabled: entry.enabled ?? true,
-    };
-  });
+  let encryptedRetailerLogins;
+  try {
+    encryptedRetailerLogins = payloadRetailerLogins.map((entry) => prepareRetailerLogin(entry));
+  } catch (error) {
+    if (error instanceof AmazonLoginValidationError) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
+    throw error;
+  }
 
   const primaryRetailerLogin = encryptedRetailerLogins[0];
+  if (parsed.data.targetRaffleEnabled && !encryptedRetailerLogins.some((login) => login.retailer.toLowerCase() === "target")) {
+    return NextResponse.json({ error: "Add a Target retailer login before enabling raffle use." }, { status: 400 });
+  }
   const billingSameAsShipping = parsed.data.billingSameAsShipping ?? true;
   const requestedPokemonCenterProfiles = encryptedRetailerLogins.filter((login) =>
     isPokemonCenterRetailer(login.retailer),
@@ -379,6 +365,7 @@ export async function POST(request: Request) {
         email: parsed.data.email ?? null,
         emailProvider: parsed.data.emailProvider ?? null,
         onlyOneCheckout: parsed.data.onlyOneCheckout ?? true,
+        targetRaffleEnabled: parsed.data.targetRaffleEnabled ?? false,
         retailer: primaryRetailerLogin.retailer,
         loginEmail: primaryRetailerLogin.loginEmail,
         shippingName: parsed.data.shippingName ?? null,
@@ -415,6 +402,7 @@ export async function POST(request: Request) {
         email: true,
         emailProvider: true,
         onlyOneCheckout: true,
+        targetRaffleEnabled: true,
         loginEmail: true,
         shippingName: true,
         shippingPhone: true,
@@ -437,12 +425,7 @@ export async function POST(request: Request) {
         encryptionIv: true,
         lastSyncAt: true,
         retailerLogins: {
-          select: {
-            id: true,
-            retailer: true,
-            loginEmail: true,
-            enabled: true,
-          },
+          select: retailerLoginSelect,
           orderBy: { retailer: "asc" },
         },
       },

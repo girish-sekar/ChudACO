@@ -6,29 +6,21 @@ import { useMemo, useRef, useState } from "react";
 import { resolveDropSummaryOrderPrice, type DropSummaryPricingRule } from "@/lib/drop-summary-pricing";
 import { toCurrency, type Checkout } from "@/lib/dashboard";
 import { copySummaryPng, downloadSummaryPng, renderSummaryPng } from "@/lib/drop-summary-image";
+import { normalizeDropSummaryItemName } from "@/lib/known-item-pricing";
 
-type BackgroundStyle = "profile" | "day" | "night";
+type BackgroundStyle = "profile" | "day" | "night" | "op";
 
 const backgrounds: Array<{ key: BackgroundStyle; label: string }> = [
   { key: "profile", label: "ChudACO" },
   { key: "day", label: "Day" },
   { key: "night", label: "Night" },
+  { key: "op", label: "OP" },
 ];
 
 function quantityOf(label: string): number {
   const match = label.match(/\d+/);
   const quantity = match ? Number.parseInt(match[0], 10) : 1;
   return Number.isSafeInteger(quantity) && quantity > 0 ? quantity : 1;
-}
-
-function itemKey(item: string): string {
-  return item
-    .replace(/^\[([\s\S]+)\]\(https?:\/\/[^)]+\)$/i, "$1")
-    .replace(/&#(\d+);/g, (_, code: string) => String.fromCharCode(Number(code)))
-    .replace(/&#x([\da-f]+);/gi, (_, code: string) => String.fromCharCode(parseInt(code, 16)))
-    .replace(/&amp;/gi, "&")
-    .replace(/\s+-\s+\$[0-9][0-9,]*(?:\.[0-9]{2})?\s*$/, "")
-    .trim();
 }
 
 function dateLabel(value: string): string {
@@ -67,7 +59,7 @@ export default function UserCheckoutSummary({
       const resolvedPrice = resolveDropSummaryOrderPrice(
         checkout.item, checkout.retailer, quantity, pricingRules, reportedPrice,
       );
-      const key = itemKey(checkout.item);
+      const key = normalizeDropSummaryItemName(checkout.item);
       const product = products.get(key) ?? { units: 0, volume: 0, pricedUnits: 0, imageUrl: checkout.imageUrl ?? null };
       if (!product.imageUrl && checkout.imageUrl) product.imageUrl = checkout.imageUrl;
       product.units += quantity;
@@ -150,7 +142,9 @@ export default function UserCheckoutSummary({
     ? "linear-gradient(rgba(9,13,25,.5),rgba(9,13,25,.72)),url('/images/drop-recap-day.png')"
     : background === "night"
       ? "linear-gradient(rgba(8,10,26,.36),rgba(8,10,26,.64)),url('/images/drop-recap-night.png')"
-      : "radial-gradient(ellipse at 12% 8%,rgba(36,92,158,.24),transparent 42%),radial-gradient(ellipse at 4% 88%,rgba(157,47,58,.2),transparent 38%),linear-gradient(115deg,#11141b,#18151a)";
+      : background === "op"
+        ? "linear-gradient(rgba(7,12,24,.38),rgba(7,12,24,.68)),url('/images/Gemini_Generated_Image_705jm6705jm6705j.jpeg')"
+        : "radial-gradient(ellipse at 12% 8%,rgba(36,92,158,.24),transparent 42%),radial-gradient(ellipse at 4% 88%,rgba(157,47,58,.2),transparent 38%),linear-gradient(115deg,#11141b,#18151a)";
   const spendScale = Math.max(1, ...summary.topProducts.map((product) => product.volume));
   const hasUnknownPrices = summary.hasUnpricedSuccess;
   const rangeLabel = summary.start.slice(0, 10) === summary.end.slice(0, 10)
@@ -301,11 +295,7 @@ export default function UserCheckoutSummary({
           </section>
         </div>
 
-        <footer className="relative z-10 mt-3 flex flex-wrap items-end justify-between gap-2 border-t border-white/10 pt-2.5">
-          <a href="https://discord.gg/dpcqGawDY4" target="_blank" rel="noreferrer" className="flex items-center gap-2 rounded-lg border border-white/10 bg-[#101116]/85 p-1.5">
-            <Image src="/images/chudaco-discord-qr.png?v=20261016" alt="QR code to join the ChudACO Discord server" width={58} height={58} unoptimized className="h-[58px] w-[58px] rounded bg-white" />
-            <span><span className="block text-[8px] font-black uppercase tracking-[.12em]">Scan to join ChudACO</span><span className="mt-1 block text-[8px] text-[#A8A9B4]">discord.gg/dpcqGawDY4</span></span>
-          </a>
+        <footer className="relative z-10 mt-3 flex flex-wrap items-end justify-end gap-2 border-t border-white/10 pt-2.5">
           <p className="text-right text-[8px] text-[#747887]">{hasUnknownPrices ? "Some successful orders have unknown prices" : "Your private checkout summary"}</p>
         </footer>
       </section>

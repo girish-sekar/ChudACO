@@ -15,11 +15,11 @@ const querySchema = z.object({
   retailers: z.string().trim().min(1).optional(),
 });
 
-const HAYHA_RETAILERS = ["Target", "Bandai"];
+const HAYHA_RETAILERS = ["Target", "Bandai", "Menards", "US Mint"];
 
 function isHayhaRetailer(retailer: string): boolean {
   const norm = retailer.trim().toLowerCase();
-  return norm === "target" || norm === "bandai";
+  return HAYHA_RETAILERS.some((supported) => supported.toLowerCase() === norm);
 }
 
 function parseRetailerFilters(single?: string, multiple?: string): string[] {
@@ -224,7 +224,7 @@ export async function GET(request: NextRequest) {
 
   const accounts = await prisma.acoAccount.findMany({
     where: {
-      ...accountIdFilter(request),
+      ...await accountIdFilter(request),
       OR: [
         ...effectiveRetailerFilters.map((retailer) => ({
           retailer: { equals: retailer, mode: "insensitive" as const },

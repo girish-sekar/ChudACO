@@ -14,7 +14,8 @@ export function normalizePullRetailer(value: string): string {
     pkc: "Pokemon Center", "pokémon center": "Pokemon Center", pokemoncenter: "Pokemon Center",
     "pokemon center": "Pokemon Center", target: "Target", costco: "Costco", bandai: "Bandai",
     walmart: "Walmart", bestbuy: "Best Buy", "best buy": "Best Buy", gamestop: "GameStop",
-    "sam's club": "Sam's Club", "sams club": "Sam's Club", "sam club": "Sam's Club", mattel: "Mattel",
+    "sam's club": "Sam's Club", "sams club": "Sam's Club", "sam club": "Sam's Club", mattel: "Mattel", amazon: "Amazon",
+    "us mint": "US Mint", usmint: "US Mint",
   };
   return names[key] ?? key;
 }
@@ -30,7 +31,7 @@ export async function finishPullExport(
   if (request.method !== "POST") return response;
   const actionId = request.headers.get("X-Export-Action");
   const expectedParts = Number(request.headers.get("X-Export-Parts") ?? "1");
-  if (!actionId || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(actionId) || ![1, 2].includes(expectedParts)) {
+  if (!actionId || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(actionId) || ![1, 2, 3].includes(expectedParts)) {
     return NextResponse.json({ error: "Invalid export action." }, { status: 400 });
   }
   const params = new URLSearchParams(request.nextUrl.searchParams);

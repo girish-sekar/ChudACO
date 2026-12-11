@@ -6,10 +6,10 @@ import {
   resolveDropSummaryOrderPrice,
   type DropSummaryPricingRule,
 } from "@/lib/drop-summary-pricing";
+import { normalizeDropSummaryItemName as normalizeItemName } from "@/lib/known-item-pricing";
 import {
   fetchDiscordSuccessMessages,
-  normalizeProfileName,
-  parseUsernameFromProfile,
+  profileUsernameCandidate,
   resolveDiscordDisplayName,
   resolveDiscordUsername,
   type ParsedSuccessMessage,
@@ -30,23 +30,6 @@ function toDayKey(date: Date): string {
 
 function normalizeRetailerKey(retailer: string): string {
   return retailer.trim().toLowerCase();
-}
-
-function profileUsernameCandidate(profile: string): string | null {
-  const parsed = parseUsernameFromProfile(profile);
-  if (parsed) return parsed;
-  const firstToken = normalizeProfileName(profile).split(/\s+/)[0];
-  return firstToken || null;
-}
-
-function normalizeItemName(item: string): string {
-  return item
-    .replace(/^\[([\s\S]+)\]\(https?:\/\/[^)]+\)$/i, "$1")
-    .replace(/&#(\d+);/g, (_, code: string) => String.fromCharCode(Number(code)))
-    .replace(/&#x([\da-f]+);/gi, (_, code: string) => String.fromCharCode(parseInt(code, 16)))
-    .replace(/&amp;/gi, "&")
-    .replace(/\s+-\s+\$[0-9][0-9,]*(?:\.[0-9]{2})?\s*$/, "")
-    .trim();
 }
 
 function parseItemQuantity(value: string | null | undefined): number {
@@ -95,7 +78,11 @@ export async function GET(request: NextRequest) {
   const pricingRules = await prisma.pricingRule.findMany({
     select: { category: true, priceRangeLabel: true },
   });
-  const reconciliation = await reconcileWithDiscord(from, to, checkouts, pricingRules);
+  const excludedBuyer = await prisma.user.findUnique({
+    where: { discordId: UNMAPPED_BUYER_DISCORD_ID },
+    select: { id: true, username: true },
+  });
+  const reconciliation = await reconcileWithDiscord(from, to, checkouts, pricingRules, excludedBuyer);
   const useDiscordSource = reconciliation.configured && !reconciliation.error;
   const summaryCheckouts: SummaryCheckout[] = useDiscordSource
     ? reconciliation.successes.map((success) => ({
@@ -118,6 +105,11 @@ export async function GET(request: NextRequest) {
         sourceBuyerKey: success.buyerKey,
       }))
     : checkouts;
+  const includedCheckouts = summaryCheckouts.filter((checkout) =>
+    checkout.user.discordId !== UNMAPPED_BUYER_DISCORD_ID
+    && checkout.userId !== excludedBuyer?.id
+    && checkout.userId !== `discord:${UNMAPPED_BUYER_DISCORD_ID}`,
+  );
 
   const retailerMap = new Map<string, { label: string; count: number; volume: number }>();
   const itemMap = new Map<string, { count: number; volume: number; pricedCount: number; imageUrl: string | null }>();
@@ -128,7 +120,7 @@ export async function GET(request: NextRequest) {
   let pricedCheckoutCount = 0;
   const uniqueRetailers = new Set<string>();
 
-  for (const checkout of summaryCheckouts) {
+  for (const checkout of includedCheckouts) {
     const itemQuantity = parseItemQuantity(checkout.qtyLabel);
     const orderPrice = checkout.sourceOrderPrice !== undefined
       ? checkout.sourceOrderPrice ?? 0
@@ -192,7 +184,7 @@ export async function GET(request: NextRequest) {
   // Gap entries count toward top-line totals, the daily chart, and top items too; unresolved
   // buyers are attributed to the designated fallback user.
   const combinedVolume = totalVolume;
-  const combinedCount = summaryCheckouts.length;
+  const combinedCount = includedCheckouts.length;
   const combinedPricedCount = pricedCheckoutCount;
   const combinedRetailers = new Set(uniqueRetailers);
   const combinedBuyerMap = new Map(buyerMap);
@@ -258,7 +250,7 @@ export async function GET(request: NextRequest) {
     byItem,
     byDay,
     topBuyers,
-    recent: summaryCheckouts.slice(0, 50).map((checkout) => ({
+    recent: includedCheckouts.slice(0, 50).map((checkout) => ({
       ...checkout,
       imageUrl: reconciledProductImages.get(normalizeItemName(checkout.item)) ?? null,
       price: (checkout.sourceOrderPrice !== undefined
@@ -351,6 +343,7 @@ async function reconcileWithDiscord(
   to: Date,
   checkouts: CheckoutForMatch[],
   pricingRules: DropSummaryPricingRule[],
+  unmappedBuyer: { id: string; username: string } | null,
 ) {
   const { messages, scanned, error } = await fetchDiscordSuccessMessages(from, to);
 
@@ -382,10 +375,6 @@ async function reconcileWithDiscord(
       })
     : [];
   const userByProfileName = new Map(profileUsers.map((user) => [user.username.toLowerCase(), user]));
-  const unmappedBuyer = await prisma.user.findUnique({
-    where: { discordId: UNMAPPED_BUYER_DISCORD_ID },
-    select: { id: true, username: true },
-  });
   const productImages = new Map<string, { item: string; imageUrl: string }>();
   for (const message of messages) {
     if (message.imageUrl) {
